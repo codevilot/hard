@@ -1,0 +1,7 @@
+hard 0.0.1
+device bench {
+    model urdf "arm.urdf"
+    observe stdin
+    group arm chain base to follower
+    observe groups arm
+}

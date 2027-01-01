@@ -5,6 +5,8 @@
 //! assert_eq!(arm.joints(), ["j1", "j2"]);
 //! # Ok::<(), hard::Diagnostic>(())
 //! ```
+mod fault;
+pub use fault::{FaultRule, Feedback};
 mod channel;
 pub use channel::Channel;
 mod control;
@@ -113,6 +115,8 @@ fn motor_id(text: &str) -> Option<u8> {
 /// A validated, ordered joint selection.
 #[derive(Debug, Serialize)]
 pub struct Device {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<FaultRule>,
     hard: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requires: Option<String>,
@@ -219,6 +223,9 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     let mut control: Option<Control> = None;
     let mut event = None;
     let mut steps = Vec::new();
+    let mut fault_name = None;
+    let mut fault_lines = Vec::new();
+    let mut faults = Vec::<FaultRule>::new();
     let mut scoped = false;
     let mut closed = false;
     for (row, line) in text.lines().enumerate() {
@@ -273,6 +280,23 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
             match tokens.as_slice() {
                 ["device", name, "{"] if identifier(name) => device = Some(name.to_string()),
                 _ => return Err(error("expected 'device NAME {'")),
+            }
+            continue;
+        }
+        if let Some(name) = fault_name {
+            if tokens == ["}"] {
+                let f = FaultRule::parse(name, &fault_lines).map_err(error)?;
+                if faults.iter().any(|other| other.signal == f.signal) {
+                    return Err(error("duplicate fault"));
+                }
+                faults.push(f);
+                fault_name = None;
+                fault_lines.clear();
+            } else {
+                if fault_lines.len() >= 5 {
+                    return Err(error("excessive fault directives"));
+                }
+                fault_lines.push(tokens);
             }
             continue;
         }
@@ -518,6 +542,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                 }
                 closed = true;
             }
+            ["fault", name, "{"] => fault_name = Some(*name),
             ["every", interval, "poll", "feedback"] => {
                 let ms = interval
                     .strip_suffix("ms")
@@ -787,12 +812,27 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     if !closed {
         return Err(eof("missing '}'"));
     }
+    if !faults.is_empty() {
+        if bus.is_none() || !cancel || !matches!(source, Some(Source::Ros { .. })) {
+            return Err(eof(
+                "fault rules require supervised ROS motor feedback and on fault cancel",
+            ));
+        }
+        let plan = lifecycle.get_or_insert_with(Lifecycle::default);
+        let age = stale_ms
+            .as_mut()
+            .ok_or_else(|| eof("faults require supervised lifecycle"))?;
+        for rule in &faults {
+            rule.bind(plan, age).map_err(eof)?
+        }
+    }
     if let Some(plan) = &lifecycle {
         plan.flow.validate(plan, server.as_ref()).map_err(eof)?;
         plan.validate(source.as_ref().unwrap(), stale_ms)
             .map_err(eof)?;
     }
     let result = Device {
+        faults,
         channels,
         requires,
         control,

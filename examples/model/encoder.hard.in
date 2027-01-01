@@ -1,0 +1,8 @@
+hard 0.0.1
+device bench {
+    model urdf "arm.urdf"
+    observe c.channel encoder.so read_angle
+    units deg
+    map joint wrist to sdk 42
+    map joint elbow to sdk 7
+}

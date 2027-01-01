@@ -3,6 +3,23 @@ use hard::{Device, Source};
 use serde_json::{Value, json};
 
 pub fn replay(d: &Device, line: &str) -> Result<Value, String> {
+    if !d.faults.is_empty() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            feedback: hard::Feedback,
+        }
+        if let Ok(input) = serde_json::from_str::<Input>(line) {
+            let rules: Vec<_> = d
+                .faults
+                .iter()
+                .filter(|r| r.matches(&input.feedback))
+                .collect();
+            return Ok(
+                json!({"matched_rules":rules,"reconciliation_required":rules.iter().any(|r|r.manual),"executed":false}),
+            );
+        }
+    }
     if !d.channels.is_empty() {
         return d.read_channels(line);
     }

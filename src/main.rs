@@ -2,6 +2,8 @@ mod draft;
 mod driver;
 mod guard;
 mod inspect;
+#[cfg(feature = "urdf")]
+mod model;
 #[cfg(feature = "network")]
 mod network;
 mod request;
@@ -29,6 +31,7 @@ Usage:
   hard control FILE move JOINT TARGET_RAD [--instance ID] [--execute]
   hard driver FILE start|stop --execute
   hard capabilities FILE
+  hard compile FILE [--urdf MODEL]  (build with --features urdf)
   hard generate EVIDENCE.json
   hard simulate FILE FIXTURES.jsonl
   hard diff OLD NEW
@@ -179,6 +182,10 @@ fn native(device: &Device, path: &Path, request: Option<Request>) -> Result<Vec<
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(feature = "urdf")]
+    if args.first().is_some_and(|a| a == "compile") {
+        return model::compile(&args[1..]);
+    }
     if let [mode, file] = args.as_slice()
         && mode == "generate"
     {

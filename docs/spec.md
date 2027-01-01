@@ -1,5 +1,7 @@
 # HARD 0.0.1 reference
 
+See [runtime 0.2.0](runtime-0.2.md) for optional URDF compilation and supervised fault blocks.
+
 See [runtime 0.1.0 additions and migration](runtime-0.1.md) for channels, identity, replay and state rules.
 
 See [ROS 2 server declarations](server.md) for CLI 0.0.3 and [lifecycle bindings](lifecycle.md) for native power, driver inventory and error labels in CLI 0.0.2.

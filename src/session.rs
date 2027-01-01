@@ -437,6 +437,9 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
             };
             let detail = |f: &crate::guard::Fault| {
                 let mut value = f.json();
+                if let Some(rule) = device.faults.iter().find(|r| r.signal == f.signal) {
+                    value["policy"] = json!(rule);
+                }
                 if let Some(label) = device
                     .lifecycle
                     .as_ref()

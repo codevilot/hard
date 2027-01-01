@@ -149,6 +149,9 @@ struct Monitor {
     int authority_code=12;
     int stop_samples=0;
     std::vector<hard_fault> motors, notices;
+    // A clean sample during cancellation must not erase a critical signal
+    // before the session has applied its manual recovery policy.
+    std::map<int,hard_fault> pending_critical;
     int transient=0;
     int bad_id=-1;
 
@@ -223,6 +226,9 @@ struct Monitor {
                         }
                     }
                 }
+                for (const auto &fault:motors)
+                    if (fault.signal==20 || fault.signal==21)
+                        pending_critical.emplace(fault.signal,fault);
                 record(motor_code,component);
             });
         state=node->create_subscription<State>(controller+"/controller_state",rclcpp::SensorDataQoS(),
@@ -382,8 +388,18 @@ int32_t hard_poll_v2(uint32_t ms,hard_report *report) {
         monitor->exec.spin_some(5ms);
         *out=monitor->position;
         const int code=monitor->check(*id);
+        for (const auto &entry:monitor->pending_critical)
+            report->faults[report->count++]=entry.second;
+        monitor->pending_critical.clear();
         for (const auto *list:{&monitor->motors,&monitor->notices}) {
             for (auto fault:*list) {
+                bool duplicate=false;
+                for (uint32_t i=0;i<report->count;++i) {
+                    const auto &old=report->faults[i];
+                    if (old.signal==fault.signal && old.component==fault.component && old.raw==fault.raw)
+                        {duplicate=true; break;}
+                }
+                if (duplicate) continue;
                 if (report->count>=64) {monitor->notices.clear();return 6;}
                 report->faults[report->count++]=fault;
             }

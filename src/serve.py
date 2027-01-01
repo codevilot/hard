@@ -1,4 +1,5 @@
 """Embedded by the CLI. Only Rust-validated, fixed ROS types and operations."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import queue
@@ -470,6 +471,12 @@ def main():
         executor.remove_node(node)
         if rclpy.ok():
             executor.spin_once(timeout_sec=0.05)
+        # Jazzy can destroy the guard before an already submitted handler
+        # starts. Join queued jobs while the guard is still valid. No spin
+        # occurs after this point. Other executor implementations own teardown.
+        pool = getattr(executor, "_executor", None)
+        if isinstance(pool, ThreadPoolExecutor):
+            pool.shutdown(wait=True)
         executor.shutdown()
         if node.session:
             node.session.close()

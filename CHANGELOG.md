@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- Resolve URDF chains, prefix groups and explicit SDK channel maps on a development machine. The default runtime stays XML-free.
+- Declare overheat, overload, torque and stale feedback policies. Replay fault samples offline and require manual reconciliation for critical signals.
+- Retain transient motor warnings through cancellation and drain ROS callbacks before shutdown.
+
+[Examples, limits and migration](https://github.com/codevilot/hard/blob/v0.2.0/docs/runtime-0.2.md)
+
+This source release was tested with simulated ROS endpoints. Physical device behavior and deployment-specific SDKs require independent verification.
+
 ## 0.1.0
 
 - Review exact action membership, device scope and instance-bound supervisor grants. Use diff and capabilities offline.

@@ -39,5 +39,5 @@ pub fn capabilities(d: &Device) -> Value {
     json!({"device":d.name(),"runtime_readiness":"unknown","physical_verification":"unverified",
         "observe":{"joints":d.joints(),"channels":d.channels,"source":d.source()},
         "action_targets":targets(d),"control":d.control,"server":d.server,
-        "session":d.lifecycle,"motion":d.motion(),"trajectory":d.trajectory()})
+        "faults":d.faults,"session":d.lifecycle,"motion":d.motion(),"trajectory":d.trajectory()})
 }
