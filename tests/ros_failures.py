@@ -22,6 +22,7 @@ while node.count_publishers("/bench/errors") != 1:
 def rejected(future):
     rclpy.spin_until_future_complete(node, future, timeout_sec=5)
     assert future.done() and not future.result().success
+    assert future.result().message.startswith("{"), future.result().message
     return json.loads(future.result().message)
 
 

@@ -85,6 +85,7 @@ class Server(Node):
         self.ep = ep = plan["server"]["endpoints"]
         self.group = ReentrantCallbackGroup()
         self.busy = threading.Lock()
+        self.polling = threading.Lock()
         self.session = None
         self.frame = {"state": "WAITING"}
         self.latest = None
@@ -146,13 +147,27 @@ class Server(Node):
             if self.last_error != self.frame:
                 self.error(self.frame)
             return
-        if self.busy.acquire(False):
+        with self.polling:
+            if self.busy.locked():
+                return
             try:
                 self.notify(self.session.call("status"))
             except (RuntimeError, OSError) as exc:
                 self.lost(exc)
-            finally:
-                self.busy.release()
+
+    def reserve(self):
+        # Never queue a command behind another command. An idle snapshot may
+        # finish first, within one freshness window, without causing spurious BUSY.
+        if not self.busy.acquire(False):
+            return False
+        if not self.polling.acquire(timeout=self.age):
+            self.busy.release()
+            return False
+        self.polling.release()
+        if self.uncertain or (self.session and self.session.broken):
+            self.busy.release()
+            return False
+        return True
 
     def lost(self, exc):
         self.uncertain = True
@@ -229,7 +244,7 @@ class Server(Node):
             if self.count_services(self.ep[key]) != 1:
                 response.message = "AMBIGUOUS_SERVICE"
                 return response
-            if not self.busy.acquire(False):
+            if not self.reserve():
                 response.message = "BUSY"
                 return response
             try:
@@ -268,7 +283,7 @@ class Server(Node):
         ms = duration.sec * 1000 + duration.nanosec // 1000000
         if (len(point.positions) != 1 or point.velocities or point.accelerations or point.effort
                 or duration.nanosec >= 10**9 or duration.nanosec % 1000000 or not 100 <= ms <= 5000
-                or not self.busy.acquire(False)):
+                or not self.reserve()):
             return GoalResponse.REJECT
         pos = self.frame.get("position")
         target = point.positions[0]

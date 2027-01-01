@@ -3,6 +3,7 @@
 ## 0.0.4
 
 - Drain server callbacks before closing the ROS context on SIGINT or SIGTERM.
+- Separate bounded idle polling from command exclusion to avoid rejecting requests during a snapshot.
 - Check both simulated servers for shutdown errors during the integration test.
 
 ## 0.0.3
