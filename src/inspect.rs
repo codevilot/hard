@@ -30,10 +30,16 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
     ) {
         required.extend(["hard_abi", "hard_read_v1"]);
         if device.startup_ms.is_some() {
-            required.extend(["hard_setup_v2", "hard_poll_v2", "hard_move_v2"]);
+            required.extend(["hard_setup_v2", "hard_poll_v2"]);
+            if device.motion().is_some() {
+                required.push("hard_move_v2");
+            }
         } else if device.motion().is_some() {
             required.push("hard_move_v1")
         }
+    }
+    if let Some(plan) = &device.lifecycle {
+        required.extend(plan.hooks.values().map(String::as_str));
     }
     let file = crate::ros::provider_path(path, library)?;
     if file.is_symlink() || !file.is_file() {
@@ -66,7 +72,7 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
     println!(
         "{}",
         json!({"device":device.name(),"library":library.unwrap_or("builtin:ros2"),"architecture":format!("{:?}",elf.architecture()),
-        "required":required,"missing":missing,"executed":false,"signature_verified":false,
+        "lifecycle":device.lifecycle,"required":required,"missing":missing,"executed":false,"signature_verified":false,
         "manual_checks":["C ABI and return convention","units and joint order","dependencies and side effects"]})
     );
     if missing.is_empty() {

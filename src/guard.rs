@@ -32,7 +32,7 @@ type Move = unsafe extern "C" fn(*const c_char, f64, f64, u32) -> i32;
 
 pub struct Guard<'a> {
     poll: Symbol<'a, Poll2>,
-    dispatch: Symbol<'a, Move>,
+    dispatch: Option<Symbol<'a, Move>>,
     joint: CString,
     age: u32,
 }
@@ -41,7 +41,7 @@ impl<'a> Guard<'a> {
     pub fn load(lib: &'a Library, device: &Device) -> Result<Self, String> {
         let text = |s: &str| CString::new(s).map_err(|e| e.to_string());
         let age = device.stale_ms().ok_or("missing lifecycle")?;
-        let joint = text(&device.motion().ok_or("missing motion")?.joint)?;
+        let joint = text(device.motion().map_or("", |m| &m.joint))?;
         // SAFETY: session --allow-native is required. Symbol signatures are
         // specified by the manifest version and include/hard.h. No fallback.
         let (poll, dispatch) = unsafe {
@@ -52,8 +52,10 @@ impl<'a> Guard<'a> {
             let read = lib
                 .get::<Poll2>(b"hard_poll_v2")
                 .map_err(|e| e.to_string())?;
-            let send = lib
-                .get::<Move>(b"hard_move_v2")
+            let send = device
+                .motion()
+                .map(|_| lib.get::<Move>(b"hard_move_v2"))
+                .transpose()
                 .map_err(|e| e.to_string())?;
             let events = text(device.fault_topic.as_deref().unwrap_or(""))?;
             let supervisor = text(device.supervisor.as_deref().unwrap_or(""))?;
@@ -104,6 +106,40 @@ impl<'a> Guard<'a> {
 
     pub fn send(&self, expected: f64, target: f64, ms: u32) -> i32 {
         // SAFETY: the session has validated the target and the borrowed joint.
-        unsafe { (self.dispatch)(self.joint.as_ptr(), expected, target, ms) }
+        let Some(dispatch) = &self.dispatch else {
+            return 34;
+        };
+        unsafe { dispatch(self.joint.as_ptr(), expected, target, ms) }
+    }
+}
+
+type Call = unsafe extern "C" fn() -> i32;
+
+/// Resolve the entire set before setup. No operation is inferred from a name.
+pub struct Hooks<'a> {
+    calls: std::collections::BTreeMap<&'a str, Symbol<'a, Call>>,
+    plan: &'a hard::Lifecycle,
+}
+
+impl<'a> Hooks<'a> {
+    pub fn load(lib: &'a Library, device: &'a Device) -> Result<Option<Self>, String> {
+        let Some(plan) = device.lifecycle.as_ref().filter(|p| !p.hooks.is_empty()) else {
+            return Ok(None);
+        };
+        let mut calls = std::collections::BTreeMap::new();
+        for (op, symbol) in &plan.hooks {
+            // SAFETY: trusted definitions declare int32_t fn(void) for each hook.
+            let call = unsafe { lib.get::<Call>(symbol.as_bytes()) }.map_err(|e| e.to_string())?;
+            calls.insert(op.as_str(), call);
+        }
+        Ok(Some(Self { calls, plan }))
+    }
+    pub fn invoke(&self, op: &str) -> (bool, serde_json::Value) {
+        // SAFETY: symbols borrow the live provider and calls are serialized.
+        let rc = unsafe { (self.calls[op])() };
+        (
+            rc == 0,
+            serde_json::json!({"operation":op,"symbol":self.plan.hooks[op],"raw":rc,"label":self.plan.errors.get(&rc)}),
+        )
     }
 }

@@ -1,6 +1,9 @@
 #ifndef HARD_H
 #define HARD_H
 #include <stdint.h>
+/* Optional native lifecycle symbols declared by hook OP SYMBOL.
+ * No arguments, zero on confirmed success. See docs/lifecycle.md. */
+typedef int32_t (*hard_lifecycle_hook)(void);
 #ifdef __cplusplus
 extern "C" {
 #endif

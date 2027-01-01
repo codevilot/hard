@@ -281,3 +281,17 @@ fn motion_permissions_are_explicit() {
     assert!(rule.validate(0.0, 0.01, 5001).is_err());
     assert!(rule.validate(0.0, f64::INFINITY, 1000).is_err());
 }
+
+#[test]
+fn hyphens_are_local_to_joint_names() {
+    parse(&spec("observe stdin\njoint L1-J\njoint R7-J")).unwrap();
+    for name in ["-J", "L1/J", "L1.J"] {
+        assert!(parse(&spec(&format!("observe stdin\njoint {name}"))).is_err());
+    }
+    assert!(
+        parse(&spec(
+            "observe c.f64 sdk.so read-joint\nunits rad\norder 0\njoint a"
+        ))
+        .is_err()
+    );
+}

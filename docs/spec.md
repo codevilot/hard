@@ -1,5 +1,7 @@
 # HARD 0.0.1 reference
 
+See [lifecycle bindings](lifecycle.md) for native power, driver inventory and error labels in CLI 0.0.2.
+
 The core grammar covers recorded samples and native providers. See [bindings](bindings.md) and [supervised sessions](session.md) for additional sources and lifecycle requirements. Native ABI suffixes identify function signatures independently of the document version.
 
 ## Text format
@@ -12,12 +14,13 @@ version     = "hard" "0.0.1"
 header      = "device" identifier "{"
 declaration = "observe" "stdin"
             | "observe" "native.v1" library
-            | "joint" identifier
+            | "joint" joint_name
             | "joints" identifier range
             | "lifecycle" "oneshot"
-            | "motion" identifier lower upper max_step max_speed
+            | "motion" joint_name lower upper max_step max_speed
 close       = "}"
 identifier  = [A-Za-z_][A-Za-z0-9_]*
+joint_name  = [A-Za-z_][A-Za-z0-9_-]*
 library     = identifier followed immediately by ".so", ".dylib" or ".dll"
 range       = decimal followed immediately by ".." and decimal
 decimal     = 0 | [1-9][0-9]*

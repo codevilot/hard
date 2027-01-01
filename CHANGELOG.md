@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.2
+
+- Declare native lifecycle hooks, idle polling, fault labels and a separate power permission.
+- Inspect external driver plans and request a ROS 2 SetBool driver transition.
+- Accept hyphens in explicit joint names. See the [lifecycle guide](docs/lifecycle.md).
+
 ## 0.0.1
 
 First source preview of the HARD definition language, parser and CLI.

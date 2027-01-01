@@ -1,5 +1,7 @@
 # HARD 0.0.1 supervised sessions
 
+The [lifecycle extension](lifecycle.md) in CLI 0.0.2 adds explicit native hooks. The following table describes definitions without hooks.
+
 A session keeps a trusted provider open across commands, samples readiness while idle,
 and latches faults. It does not own the robot's physical power switch. Use the device
 manager to establish ownership and enable hardware. Do not infer permission to

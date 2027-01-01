@@ -5,6 +5,8 @@
 //! assert_eq!(arm.joints(), ["j1", "j2"]);
 //! # Ok::<(), hard::Diagnostic>(())
 //! ```
+mod lifecycle;
+pub use lifecycle::Lifecycle;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fmt};
 
@@ -113,6 +115,8 @@ pub struct Device {
     pub fault_topic: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<Lifecycle>,
 }
 
 /// One-based source line and an actionable diagnostic.
@@ -132,6 +136,11 @@ fn identifier(s: &str) -> bool {
     let mut bytes = s.bytes();
     matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+fn joint_name(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 fn index(s: &str) -> Option<u8> {
     if s.len() > 1 && s.starts_with('0') {
@@ -167,6 +176,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     let mut cancel = false;
     let mut motors = Vec::new();
     let mut optional_pair: Option<[u8; 2]> = None;
+    let mut lifecycle: Option<Lifecycle> = None;
     let mut stale_ms = None;
     let mut buffer_unit = None;
     let mut order: Option<Vec<usize>> = None;
@@ -299,7 +309,13 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                     return Err(error("motion requires a declared native joint"));
                 }
                 let writable_ros = matches!(source, Some(Source::Ros { .. })) && motion.is_some();
-                if cancel && !writable_ros || writable_ros && explicit_ros && !cancel {
+                let managed = lifecycle
+                    .as_ref()
+                    .is_some_and(|plan| !plan.hooks.is_empty());
+                if managed && !cancel {
+                    return Err(error("native hooks require on fault cancel"));
+                }
+                if cancel && !(writable_ros || managed) || writable_ros && explicit_ros && !cancel {
                     return Err(error("typed ROS motion requires on fault cancel"));
                 }
                 if writable_ros != controller.is_some()
@@ -315,7 +331,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                 {
                     return Err(error("optional motor also required"));
                 }
-                if motion.is_some() != (stale_ms.is_some() || oneshot)
+                if (motion.is_some() || managed) != (stale_ms.is_some() || oneshot)
                     || (oneshot && !matches!(source, Some(Source::Native { .. })))
                 {
                     return Err(error(
@@ -353,6 +369,12 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                 }
                 closed = true;
             }
+            ["hook" | "error" | "poll_ms" | "driver", ..] => {
+                lifecycle
+                    .get_or_insert_with(Lifecycle::default)
+                    .add(&tokens)
+                    .map_err(error)?;
+            }
             ["startup_ms", ms] if startup_ms.is_none() => {
                 startup_ms = Some(
                     ms.parse::<u32>()
@@ -375,7 +397,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                         .ok_or_else(|| error("expected maximum telemetry age in 25..150 ms"))?,
                 ));
             }
-            ["motion", key, lo, hi, step, speed] if motion.is_none() && identifier(key) => {
+            ["motion", key, lo, hi, step, speed] if motion.is_none() && joint_name(key) => {
                 let number = |v: &str| {
                     v.parse::<f64>()
                         .ok()
@@ -526,7 +548,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                     "invalid observe source or arguments for this HARD version",
                 ));
             }
-            ["joint", key] if identifier(key) => add(key.to_string())?,
+            ["joint", key] if joint_name(key) => add(key.to_string())?,
             ["joints", prefix, span] if identifier(prefix) => {
                 let bounds = span
                     .split_once("..")
@@ -552,7 +574,12 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     if !closed {
         return Err(eof("missing '}'"));
     }
+    if let Some(plan) = &lifecycle {
+        plan.validate(source.as_ref().unwrap(), stale_ms)
+            .map_err(eof)?;
+    }
     Ok(Device {
+        lifecycle,
         hard: version.unwrap(),
         stale_ms,
         buffer_unit,

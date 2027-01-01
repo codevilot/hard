@@ -1,3 +1,4 @@
+mod driver;
 mod guard;
 mod inspect;
 #[cfg(feature = "network")]
@@ -19,9 +20,10 @@ use std::{
 const HELP: &str = "HARD — Hardware Abstraction Runtime Definition
 
 Usage:
+  hard driver FILE start|stop --execute
   hard check FILE
   hard inspect FILE
-  hard session FILE --allow-native [--execute]
+  hard session FILE --allow-native [--execute] [--allow-power]
   hard observe FILE
   hard observe FILE --allow-network
   hard observe FILE --allow-native
@@ -155,7 +157,10 @@ fn run() -> Result<(), String> {
     if let [mode, file, allow, rest @ ..] = args
         && (mode == "session" || mode == "__session")
         && allow == "--allow-native"
-        && (rest.is_empty() || (rest.len() == 1 && rest[0] == "--execute"))
+        && (rest.is_empty()
+            || (rest.len() == 1 && rest[0] == "--allow-power")
+            || (rest[0] == "--execute"
+                && (rest.len() == 1 || (rest.len() == 2 && rest[1] == "--allow-power"))))
     {
         let path = Path::new(file);
         let text = bounded(fs::File::open(path).map_err(|e| e.to_string())?, 65536)?;
@@ -166,7 +171,12 @@ fn run() -> Result<(), String> {
         return if mode == "session" {
             session::run(&device, args)
         } else {
-            session::backend(&device, path, !rest.is_empty())
+            session::backend(
+                &device,
+                path,
+                rest.iter().any(|a| a == "--execute"),
+                rest.iter().any(|a| a == "--allow-power"),
+            )
         };
     }
     let mut request = None;
@@ -197,6 +207,11 @@ fn run() -> Result<(), String> {
             println!("hard {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        [mode, file, op, flag]
+            if mode == "driver" && (op == "start" || op == "stop") && flag == "--execute" =>
+        {
+            (mode, file, false)
+        }
         [mode, file] if mode == "check" || mode == "inspect" || mode == "observe" => {
             (mode, file, false)
         }
@@ -210,6 +225,9 @@ fn run() -> Result<(), String> {
         .and_then(|f| bounded(f, 65536))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let device = hard::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if mode == "driver" {
+        return driver::request(&device, args[2].to_str().unwrap());
+    }
     if mode == "inspect" {
         return inspect::inspect(&device, path);
     }

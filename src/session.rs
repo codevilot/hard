@@ -122,7 +122,7 @@ pub(crate) fn reason(code: i32) -> &'static str {
     }
 }
 
-pub fn backend(device: &Device, path: &Path, execute: bool) -> Result<(), String> {
+pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Result<(), String> {
     let library = match device.source() {
         Source::Ros { .. } => None,
         Source::Native { library } => Some(library.as_str()),
@@ -143,18 +143,33 @@ pub fn backend(device: &Device, path: &Path, execute: bool) -> Result<(), String
             crate::ros::configure(&lib, device, topic)?
         }
     }
+    let hooks = crate::guard::Hooks::load(&lib, device)?;
+    if power && hooks.is_none() {
+        return Err("power requires a complete native hook set".into());
+    }
+    let poll_ms = device
+        .lifecycle
+        .as_ref()
+        .and_then(|p| p.poll_ms)
+        .unwrap_or(10);
+    let mut linked = false;
     let guard = crate::guard::Guard::load(&lib, device)?;
 
     let mut locked = false;
     let mut latched = Vec::new();
     let mut last_faults = Vec::new();
-    let rule = device.motion().unwrap();
+    let valid = |pos: f64| {
+        pos.is_finite()
+            && device
+                .motion()
+                .is_none_or(|m| (m.lower..=m.upper).contains(&pos))
+    };
     let input = lines(io::stdin(), 4096);
     let mut state = "DISCONNECTED";
     let mut failure = None;
     let mut heartbeat = Instant::now();
     loop {
-        let line = match input.recv_timeout(Duration::from_millis(10)) {
+        let line = match input.recv_timeout(Duration::from_millis(poll_ms.into())) {
             Ok(line) => Some(line),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(_) => Some("disconnect".into()),
@@ -163,16 +178,30 @@ pub fn backend(device: &Device, path: &Path, execute: bool) -> Result<(), String
         if line.is_some() && event.is_empty() {
             event = "invalid";
         }
+        let mut calls = Vec::new();
+        let mut invoke = |op| {
+            let (ok, details) = hooks.as_ref().unwrap().invoke(op);
+            calls.push(details);
+            ok
+        };
         let mut spontaneous = false;
         let previously_faulted = state == "FAULT";
+        if hooks.is_some() && state == "DISCONNECTED" && event == "connect" && !linked {
+            linked = invoke("connect");
+            if !linked {
+                failure = Some(("CONNECT_UNCONFIRMED", -1));
+                locked = true;
+                state = "FAULT";
+            }
+        }
         let (mut code, mut id, mut pos, mut faults) =
-            if state == "DISCONNECTED" && event != "connect" {
+            if (state == "DISCONNECTED" && event != "connect") || (hooks.is_some() && !linked) {
                 (13, -1, f64::NAN, vec![])
             } else {
                 guard.poll()
             };
         let mut outcome = None;
-        if code == 0 && !(rule.lower..=rule.upper).contains(&pos) {
+        if code == 0 && !valid(pos) {
             code = 6
         }
         let mut error = None;
@@ -187,7 +216,64 @@ pub fn backend(device: &Device, path: &Path, execute: bool) -> Result<(), String
 
         let args: Vec<_> = event.split_ascii_whitespace().collect();
         match args.as_slice() {
-            ["disconnect"] => state = "DISCONNECTED",
+            ["disconnect"] => {
+                if linked
+                    && (execute || power)
+                    && state == "FAULT"
+                    && !previously_faulted
+                    && !invoke("cancel")
+                {
+                    locked = true;
+                    outcome = Some("STOP_UNCONFIRMED");
+                }
+                if linked && !invoke("disconnect") {
+                    locked = true;
+                    failure = Some(("DISCONNECT_UNCONFIRMED", -1));
+                }
+                state = "DISCONNECTED";
+            }
+            ["cancel"] if linked && (execute || power) => {
+                if !invoke("cancel") {
+                    locked = true;
+                    failure = Some(("STOP_UNCONFIRMED", id));
+                    state = "FAULT";
+                } else if state == "READY" {
+                    state = "CONNECTED";
+                }
+            }
+            ["power-on"] | ["power-off"] if hooks.is_some() && !power => {
+                error = Some("POWER_DISABLED")
+            }
+            ["power-on"] if linked && state == "CONNECTED" => {
+                if code != 10 || !faults.iter().all(|f| f.signal == 10) {
+                    error = Some("EXPECTED_CONFIRMED_OFF");
+                } else {
+                    let ok = invoke("power_on");
+                    (code, id, pos, faults) = guard.poll();
+                    if ok && code == 0 && valid(pos) {
+                        state = "READY";
+                    } else {
+                        locked = true;
+                        state = "FAULT";
+                        failure = Some(("POWER_ON_UNCONFIRMED", id));
+                    }
+                }
+            }
+            ["power-off"] if linked && matches!(state, "READY" | "CONNECTED") => {
+                if code != 0 {
+                    error = Some("EXPECTED_READY_FEEDBACK");
+                } else {
+                    let ok = invoke("power_off");
+                    (code, id, pos, faults) = guard.poll();
+                    if ok && code == 10 && faults.iter().all(|f| f.signal == 10) {
+                        state = "CONNECTED";
+                    } else {
+                        locked = true;
+                        state = "FAULT";
+                        failure = Some(("POWER_OFF_UNCONFIRMED", id));
+                    }
+                }
+            }
             ["status"] | [] => {}
             ["fault"] if spontaneous => {}
             ["reset"] if state == "FAULT" && (locked || code != 0 || !previously_faulted) => {
@@ -197,14 +283,22 @@ pub fn backend(device: &Device, path: &Path, execute: bool) -> Result<(), String
                     "FAULT_STILL_ACTIVE"
                 });
             }
+            ["reset"] if state == "FAULT" && linked => {
+                latched.clear();
+                failure = None;
+                state = "CONNECTED";
+            }
             ["reset"] if state == "FAULT" => {
                 latched.clear();
                 failure = None;
                 state = "DISCONNECTED";
             }
             ["connect"] if state == "DISCONNECTED" => {
-                if can_connect(code) {
+                if can_connect(code) && (hooks.is_none() || linked) {
                     state = "CONNECTED"
+                } else if linked {
+                    failure = Some((reason(code), id));
+                    state = "FAULT";
                 } else {
                     error = Some(reason(code))
                 }
@@ -218,12 +312,16 @@ pub fn backend(device: &Device, path: &Path, execute: bool) -> Result<(), String
             }
             ["power-off"] | ["disarm"] if state == "READY" => state = "CONNECTED",
             ["move", name, value, duration]
-                if state == "READY" && execute && *name == rule.joint =>
+                if state == "READY"
+                    && execute
+                    && device.motion().is_some_and(|m| *name == m.joint) =>
             {
                 if device.trajectory().is_some() && *duration != "2000" {
                     error = Some("LIMIT_VIOLATION")
                 } else if let (Ok(target), Ok(ms)) = (value.parse::<f64>(), duration.parse::<u32>())
-                    && rule.validate(pos, target, ms).is_ok()
+                    && device
+                        .motion()
+                        .is_some_and(|m| m.validate(pos, target, ms).is_ok())
                 {
                     let result = guard.send(pos, target, ms);
                     (code, id, pos, faults) = guard.poll();
@@ -237,12 +335,12 @@ pub fn backend(device: &Device, path: &Path, execute: bool) -> Result<(), String
                         locked = !matches!(result, 0 | 30 | 32 | 34)
                             || (result == 0
                                 && (code != 0
-                                    || !(rule.lower..=rule.upper).contains(&measured)
+                                    || !valid(measured)
                                     || !measured.is_finite()
                                     || (measured - target).abs() > 0.0001));
                     }
                     if code != 0
-                        || !(rule.lower..=rule.upper).contains(&measured)
+                        || !valid(measured)
                         || result != 0
                         || !((measured - target).abs() <= 0.0001 && measured.is_finite())
                     {
@@ -267,6 +365,14 @@ pub fn backend(device: &Device, path: &Path, execute: bool) -> Result<(), String
             _ => error = Some("INVALID_TRANSITION"),
         }
         if state == "FAULT" && !previously_faulted {
+            if linked && (execute || power) && !calls.iter().any(|v| v["operation"] == "cancel") {
+                let (ok, detail) = hooks.as_ref().unwrap().invoke("cancel");
+                calls.push(detail);
+                if !ok {
+                    locked = true;
+                    outcome = Some("STOP_UNCONFIRMED");
+                }
+            }
             latched = faults.clone();
         }
         if state == "FAULT" && event.is_empty() && faults != last_faults {
@@ -280,16 +386,31 @@ pub fn backend(device: &Device, path: &Path, execute: bool) -> Result<(), String
                 Some(v) if v.len() <= 32 => v,
                 _ => "invalid",
             };
+            let detail = |f: &crate::guard::Fault| {
+                let mut value = f.json();
+                if let Some(label) = device
+                    .lifecycle
+                    .as_ref()
+                    .and_then(|p| p.errors.get(&f.signal))
+                {
+                    value["label"] = json!(label);
+                }
+                value
+            };
             println!(
                 "{}",
                 json!({"device":device.name(),"event":verb,"state":state,
+                "hooks":calls,"signal_id":code,"label":device.lifecycle.as_ref().and_then(|p|p.errors.get(&code)),
                 "error":err,"request_error":error,"motion":outcome,"reconciliation_required":locked,
-                "faults":faults.iter().map(|x|x.json()).collect::<Vec<_>>(),
-                "latched_faults":latched.iter().map(|x|x.json()).collect::<Vec<_>>(),
+                "faults":faults.iter().map(detail).collect::<Vec<_>>(),
+                "latched_faults":latched.iter().map(detail).collect::<Vec<_>>(),
                 "component":(component>=0).then_some(component),
                 "signal":reason(code),"position":(code==0 && pos.is_finite()).then_some(pos)})
             );
             if event == "disconnect" {
+                if failure.is_some_and(|(name, _)| name == "DISCONNECT_UNCONFIRMED") {
+                    return Err("disconnect unconfirmed".into());
+                }
                 return Ok(());
             }
         } else if heartbeat.elapsed() > Duration::from_millis(500) {
