@@ -29,6 +29,7 @@ Usage:
   hard control FILE move JOINT TARGET_RAD [--instance ID] [--execute]
   hard driver FILE start|stop --execute
   hard capabilities FILE
+  hard generate EVIDENCE.json
   hard simulate FILE FIXTURES.jsonl
   hard diff OLD NEW
   hard check FILE
@@ -178,6 +179,13 @@ fn native(device: &Device, path: &Path, request: Option<Request>) -> Result<Vec<
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [mode, file] = args.as_slice()
+        && mode == "generate"
+    {
+        let data = bounded(fs::File::open(file).map_err(|e| e.to_string())?, 65536)?;
+        print!("{}", draft::generate(&data)?);
+        return Ok(());
+    }
     let child = args.first().is_some_and(|arg| arg == "__worker");
     let args = if child { &args[1..] } else { &args[..] };
     if let [mode, a, b] = args

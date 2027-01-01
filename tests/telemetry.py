@@ -72,6 +72,13 @@ os.kill(int(sys.argv[1]), signal.SIGTERM)
 until(lambda: states[-1]["state"] == "UNAVAILABLE" and not states[-1]["fields"])
 snapshot = json.loads(call(status, Trigger.Request()).message)
 assert not snapshot["active_events"] and not snapshot["sample_available"]
+assert snapshot["derived_state"] == "UNKNOWN"
+angle = node.create_publisher(Float64, "/demo/degrees", 10)
+until(lambda: angle.get_subscription_count())
+for value, high in [(82., True), (80., True), (79., False), (82., False), (85., True)]:
+    angle.publish(Float64(data=value))
+    until(lambda: states[-1]["fields"].get("angle") == value)
+    assert ("HIGH_ANGLE" in states[-1]["active_events"]) == high
 node.destroy_node()
 rclpy.shutdown()
 print("PASS channel SDK, two-device relay, mappings, events, interlock, expiry, classification")

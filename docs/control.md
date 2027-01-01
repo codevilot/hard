@@ -1,6 +1,6 @@
 # Outbound ROS control
 
-CLI 0.0.7 accepts an optional device-level `control ros2` block.
+CLI 0.1.0 accepts an optional device-level `control ros2` block.
 [See the complete example](../examples/ros2/control.hard).
 These commands are offline previews. They neither load ROS nor contact a device.
 
@@ -20,8 +20,7 @@ cannot predict whether a request will be admitted.
   and stop labels describe the upstream effects for human review. The server
   response can only confirm acknowledgement. Neither operation proves motor
   power or provides emergency stopping.
-- Each action binds an inclusive range of names in declared joint order.
-  Ranges may not overlap. Only a joint inside a range can be addressed.
+- Bind action targets with `members axis_1 axis_2`. Legacy `axis_1 through axis_2` expands a numeric suffix with a common prefix. Use explicit members for other names. Routes cannot overlap.
   Each goal contains one position for one joint. Require a controller that
   accepts partial goals, handles omitted joints correctly and independently
   enforces all dynamic limits. Duration is 2000–5000 ms. The requested
@@ -33,6 +32,8 @@ cannot predict whether a request will be admitted.
   requires a distinct lifecycle definition and cannot execute these profiles.
 
 ## Supervision contract
+
+With `identity MODEL scope SCOPE`, pass `--instance ID` before `--execute`. The grant must also match the request fields `identity`, `scope` and `instance`. The supervisor must verify hardware identity independently. Legacy profiles without identity lack this check.
 
 Live dispatch requires the explicit final flag `--execute`, a sourced Linux
 ROS 2 Jazzy environment with rclpy, diagnostic_msgs, sensor_msgs, std_srvs,

@@ -33,3 +33,73 @@ pub fn replay(d: &Device, line: &str) -> Result<Value, String> {
     };
     Ok(json!({"device":d.name(),"names":d.joints(),"positions":positions,"unit":"rad"}))
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    device: String,
+    library: String,
+    symbol: String,
+    abi: String,
+    units: String,
+    joints: Vec<(String, u32)>,
+    reference: String,
+}
+pub fn generate(data: &str) -> Result<String, String> {
+    let e: Evidence = serde_json::from_str(data).map_err(|e| e.to_string())?;
+    if e.abi != "int32_t(uint32_t,double*)"
+        || !matches!(e.units.as_str(), "deg" | "rad")
+        || e.reference.trim().is_empty()
+        || e.reference.chars().any(char::is_control)
+    {
+        return Err("expected a documented channel ABI and explicit angular units".into());
+    }
+    for s in [&e.device, &e.library, &e.symbol]
+        .into_iter()
+        .chain(e.joints.iter().map(|j| &j.0))
+    {
+        if s.is_empty()
+            || !s
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        {
+            return Err("invalid evidence token".into());
+        }
+    }
+    let ids = e
+        .joints
+        .iter()
+        .map(|j| j.1.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut text = format!(
+        "hard 0.0.1\nrequires runtime 0.1.0\n# Draft from {}\ndevice {} {{\n    observe c.channel {} {} {}\n    units {}\n",
+        e.reference, e.device, e.library, e.symbol, ids, e.units
+    );
+    for (name, _) in e.joints {
+        text.push_str(&format!("    joint {name}\n"))
+    }
+    text.push_str("}\n");
+    hard::parse(&text).map_err(|e| e.to_string())?;
+    Ok(text)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn evidence_is_read_only() {
+        let s = include_str!("../examples/telemetry/evidence.json");
+        let d = hard::parse(&generate(s).unwrap()).unwrap();
+        assert!(d.motion().is_none() && d.control.is_none() && d.lifecycle.is_none());
+        for bad in [
+            s.replace("wrist", "wrist\\njoint other"),
+            s.replace("double", "float"),
+            s.replace("encoder.c", "encoder.c\\nobserve stdin"),
+            s.replace("42", "7"),
+            s.replacen('{', "{\"power\":true,", 1),
+        ] {
+            assert!(generate(&bad).is_err(), "{bad}")
+        }
+        assert!(replay(&d, "[[42,-1,0],[7,0,20]]").is_err());
+    }
+}

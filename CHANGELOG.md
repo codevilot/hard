@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.0
+
+- Review exact action membership, device scope and instance-bound supervisor grants. Use diff and capabilities offline.
+- Declare physical channels with dimensions and frames, including ROS LaserScan snapshots.
+- Compose fresh telemetry into named states with separate recovery thresholds.
+- Generate read-only C channel drafts from explicit evidence and replay recorded samples without loading a library.
+
+Keep the hard 0.0.1 header. Migrate nonnumeric action ranges to explicit members. Identity-bound execution requires a matching external supervisor. No hardware verification is implied.
+
+[Examples and migration](https://github.com/codevilot/hard/blob/v0.1.0/docs/runtime-0.1.md)
+
 ## 0.0.7
 
 - Preview a typed SetBool request or route a single joint to a FollowJointTrajectory server offline.

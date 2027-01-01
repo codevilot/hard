@@ -1,0 +1,9 @@
+{
+  "device": "encoder",
+  "library": "encoder.so",
+  "symbol": "read_angle",
+  "abi": "int32_t(uint32_t,double*)",
+  "units": "deg",
+  "joints": [["wrist", 42], ["elbow", 7]],
+  "reference": "examples/telemetry/encoder.c and encoder.hard"
+}
