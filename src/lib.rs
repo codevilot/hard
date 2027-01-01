@@ -5,6 +5,8 @@
 //! assert_eq!(arm.joints(), ["j1", "j2"]);
 //! # Ok::<(), hard::Diagnostic>(())
 //! ```
+mod interface;
+pub use interface::Interface;
 mod fault;
 pub use fault::{FaultRule, Feedback};
 mod channel;
@@ -115,6 +117,8 @@ fn motor_id(text: &str) -> Option<u8> {
 /// A validated, ordered joint selection.
 #[derive(Debug, Serialize)]
 pub struct Device {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<Interface>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub controller_joints: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -196,6 +200,9 @@ impl Device {
 
 /// Parse a single HARD 0.0.1 declaration. Comments start with `#`.
 pub fn parse(text: &str) -> Result<Device, Diagnostic> {
+    interface::compile(text)
+}
+fn parse_core(text: &str) -> Result<Device, Diagnostic> {
     let mut device = None;
     let mut source = None;
     let mut channels = std::collections::BTreeMap::new();
@@ -921,6 +928,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
         return Err(eof("controller joints require supervised trajectory"));
     }
     let result = Device {
+        interface: None,
         controller_joints,
         faults,
         channels,

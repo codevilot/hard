@@ -16,7 +16,7 @@ from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
+from std_msgs.msg import Empty, String
 from std_srvs.srv import SetBool, Trigger
 
 
@@ -83,6 +83,9 @@ class Server(Node):
     def __init__(self, exe, path, plan):
         super().__init__("hard_" + plan["device"], use_global_arguments=False)
         self.plan = plan
+        self.interface = plan.get("interface", {})
+        self.joint_input = self.interface.get("joint_input")
+        self.monitored = False
         self.ep = ep = plan["server"]["endpoints"]
         self.group = ReentrantCallbackGroup()
         self.busy = threading.Lock()
@@ -131,6 +134,10 @@ class Server(Node):
                 self.session.close()
                 raise
             self.create_timer(min(1 / plan["server"]["rates"].get("joints", 20), self.age / 2), self.refresh)
+            if request := self.interface.get("native_input"):
+                self.create_subscription(Empty, request["topic"], self.read_position, 1)
+        if self.joint_input:
+            self.create_timer(self.age / 2, self.check_joint_timeout)
         for key in ("power", "driver", "reset", "status", "cancel"):
             if key in ep:
                 self.create_service(SetBool if key in ("driver", "power") else Trigger,
@@ -195,6 +202,10 @@ class Server(Node):
         if frame.get("error") and (frame["event"] != "status" or self.last_error is None):
             self.error(frame)
 
+    def read_position(self, _request):
+        if self.frame.get("state") == "READY" and self.refresh():
+            self.publish("joints")
+
     def refresh(self):
         if self.session.broken or self.uncertain:
             self.frame = {"state": "UNKNOWN", "error": "SESSION_LOST"}
@@ -206,6 +217,7 @@ class Server(Node):
                 return
             try:
                 self.notify(self.session.call("status"))
+                return True
             except (RuntimeError, OSError) as exc:
                 self.lost(exc)
 
@@ -256,7 +268,22 @@ class Server(Node):
         self.latest = (time.monotonic(), JointState(header=msg.header, name=names,
                                                    position=[values[n] for n in names]))
 
-        self.telemetry.joints(self.sample())
+        sample = self.sample()
+        self.telemetry.joints(sample)
+        if self.joint_input and sample is not None:
+            self.monitored = True
+            for key in self.joint_input["publish"]:
+                self.publish(key)
+
+    def check_joint_timeout(self):
+        # An intentionally idle driver has no first sample. Arm after valid data.
+        if self.monitored and self.sample() is None:
+            self.monitored = False
+            self.telemetry.joints(None)
+            if self.joint_input["inhibit_start"]:
+                with self.driver_gate:
+                    self.start_inhibited = True
+            self.error({"error": self.joint_input["error"], "source": self.joint_input["topic"]})
 
     def sample(self):
         if self.session:
@@ -296,7 +323,10 @@ class Server(Node):
         if msg is not None:
             self.outputs[key].publish(msg)
 
-    def forward(self, start):
+    def forward(self, start, target=None):
+        procedure = self.interface.get("procedures", {}).get(target)
+        if procedure:
+            start = procedure["argument"]
         event = "start" if start else "stop"
         rule = self.flow["requests"].get(event, {"discover_ms": 1000, "reply_ms": 8000})
         if not self.upstream.wait_for_service(timeout_sec=rule["discover_ms"] / 1000):
@@ -305,6 +335,8 @@ class Server(Node):
             return False, "expected unique service endpoints"
         done = threading.Event()
         with self.driver_gate:
+            if procedure and procedure["guard"] and self.frame["state"] != procedure["guard"]:
+                return False, "STATE_MISMATCH"
             if start and self.start_inhibited:
                 return False, "START_INHIBITED"
             if start and self.telemetry.missing():
@@ -317,6 +349,11 @@ class Server(Node):
         reply = future.result()
         self.frame = {"state": "ACCEPTED" if reply.success else "REJECTED",
                       "requested": "start" if start else "stop", "message": reply.message}
+        if procedure:
+            policy = procedure["success" if reply.success else "failure"]
+            self.frame.update(state=policy["state"], procedure=target)
+            if policy["message"] is not None:
+                return reply.success, policy["message"]
         return reply.success, reply.message
 
     def handler(self, key):
@@ -338,12 +375,18 @@ class Server(Node):
                 if self.uncertain:
                     response.message = "RECONCILIATION_REQUIRED"
                     return response
+                target = None
+                branches = self.interface.get("branches", {})
+                if branches and key in ("driver", "power"):
+                    target = branches["true" if request.data else "false"]
                 if key == "driver":
-                    response.success, response.message = self.forward(request.data)
+                    response.success, response.message = self.forward(request.data, target)
                     if not response.success:
                         self.error({"error": response.message, "request": key})
                 else:
                     command = ("power-on" if request.data else "power-off") if key == "power" else key
+                    if target:
+                        command = target.split(".", 1)[1].replace("_", "-")
                     frame = self.session.call(command)
                     self.notify(frame)
                     response.success = not frame["error"] and not frame["request_error"]

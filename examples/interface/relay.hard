@@ -1,0 +1,56 @@
+hard 0.0.1
+requires runtime 0.2.4
+
+device relay {
+    driver set_bool /bench/set
+    joint wrist
+    subscribe sensor_msgs/JointState /bench/input {
+        on receive update joints
+        on receive publish joints
+        on receive publish state
+        on timeout 250ms raise SAMPLE_EXPIRED inhibit start
+    }
+    subscribe std_msgs/String /bench/fault {
+        on receive classify
+        on receive inhibit start
+        on receive publish errors
+    }
+    error 7 DEVICE_BUSY
+    server ros2 {
+        freshness 250ms
+        service std_srvs/SetBool /bench/set {
+            when request.data == true call enable
+            when request.data == false call disable
+        }
+        client std_srvs/SetBool /bench/upstream vendor
+        service std_srvs/Trigger /bench/status {
+            on request respond snapshot
+        }
+        subscribe std_msgs/Bool /bench/interlock {
+            on receive update blocked
+        }
+        when blocked == 1 inhibit_start BLOCKED
+        classify BUSY 7
+        publish sensor_msgs/JointState /bench/positions joints on_receive
+        publish std_msgs/String /bench/state state on_receive
+        publish std_msgs/String /bench/errors errors
+    }
+    procedure enable {
+        require state WAITING
+        require no_fault
+        require unique vendor 1000ms
+        call vendor true once
+        await reply 400ms
+        on success transition STARTING respond "Start accepted"
+        on failure transition REJECTED respond reply.message
+        on timeout transition UNKNOWN lock
+    }
+    procedure disable {
+        require unique vendor 1000ms
+        call vendor false once
+        await reply 400ms
+        on success transition STOP_REQUESTED respond reply.message
+        on failure transition REJECTED respond "Stop rejected"
+        on timeout transition UNKNOWN lock
+    }
+}

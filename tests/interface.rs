@@ -1,0 +1,126 @@
+use hard::parse;
+const RELAY: &str = include_str!("../examples/interface/relay.hard");
+const SDK: &str = include_str!("../examples/interface/sdk.hard");
+const HANDLE: &str = include_str!("../examples/interface/handle.hard");
+#[test]
+fn inspect_routes_and_reject_invalid_edges() {
+    let d = parse(RELAY).unwrap();
+    let i = d.interface.unwrap();
+    assert_eq!(i.branches[&true], "enable");
+    assert_eq!(
+        i.procedures["enable"].success.message.as_deref(),
+        Some("Start accepted")
+    );
+    assert!(i.joint_input.unwrap().inhibit_start);
+    assert!(
+        !parse(SDK)
+            .unwrap()
+            .interface
+            .unwrap()
+            .library
+            .unwrap()
+            .handle
+    );
+    assert!(
+        parse(HANDLE)
+            .unwrap()
+            .interface
+            .unwrap()
+            .library
+            .unwrap()
+            .handle
+    );
+    for bad in [
+        HANDLE.replace("call motor.position", "call motor.power_on"),
+        HANDLE.replace("/bench/read", "/bench/power"),
+        HANDLE.replace("on_receive", "10hz"),
+        RELAY.replace("false call disable", "true call disable"),
+        RELAY.replace("true call enable", "true call disable"),
+        RELAY.replace("call vendor false", "call vendor true"),
+        RELAY.replace("require no_fault", ""),
+        RELAY.replace("UNKNOWN lock", "UNKNOWN retry"),
+        RELAY.replace("400ms", "9000ms"),
+        RELAY.replace("require unique vendor", "require unique missing"),
+        RELAY.replace("/bench/upstream", "/bench/set"),
+        RELAY.replace("STARTING", "READY"),
+        RELAY.replace("250ms raise", "500ms raise"),
+        RELAY.replace("publish state", "publish power"),
+        RELAY.replace("on receive publish joints", ""),
+        RELAY.replace("on receive classify", "on receive call enable"),
+        SDK.replace("motor.power_on", "motor.power_off"),
+        SDK.replace("sdk_disable", "sdk_enable"),
+        SDK.replace("switch.so", "../switch.so"),
+        HANDLE.replace("c.open", "c.command"),
+        HANDLE.replace("c.callback", "c.channel"),
+        HANDLE.replace("bind feedback", "bind invalid"),
+    ] {
+        assert!(parse(&bad).is_err(), "accepted {bad}");
+    }
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn trace_handle_lifetime_and_invalid_feedback() {
+    use std::{
+        fs,
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let dir = std::env::temp_dir().join(format!("hard-handle-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("test.hard"), HANDLE).unwrap();
+    assert!(
+        Command::new("cc")
+            .args([
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-shared",
+                "-fPIC",
+                "examples/interface/handle.c",
+                "-o"
+            ])
+            .arg(dir.join("handle.so"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    for scenario in ["OK", "NULL", "MISSING", "DUPLICATE", "STALE", "DENY"] {
+        let mut p = Command::new(env!("CARGO_BIN_EXE_hard"))
+            .args(["session", "test.hard", "--allow-native", "--allow-power"])
+            .env("BENCH_TRACE", scenario)
+            .env(format!("BENCH_{scenario}"), "1")
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        p.stdin
+            .take()
+            .unwrap()
+            .write_all(b"connect\npower-on\npower-off\ndisconnect\n")
+            .unwrap();
+        let out = p.wait_with_output().unwrap();
+        let data = String::from_utf8(out.stdout).unwrap();
+        let trace = fs::read_to_string(dir.join(scenario)).unwrap();
+        match scenario {
+            "OK" => {
+                assert_eq!(trace, "open\nenable\ndisable\nclose\n", "{data}");
+                assert!(data.contains("READY"));
+            }
+            "NULL" => {
+                assert_eq!(trace, "open\n");
+                assert!(data.contains("CONNECT_UNCONFIRMED"));
+            }
+            "DENY" => {
+                assert!(data.contains("SUPPLY_DENIED"));
+                assert!(trace.ends_with("cancel\nclose\n"));
+            }
+            _ => {
+                assert!(!trace.contains("enable"));
+                assert!(trace.ends_with("close\n"));
+                assert!(data.contains("FAULT"))
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

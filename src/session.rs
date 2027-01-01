@@ -181,7 +181,7 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
         .and_then(|p| p.poll_ms)
         .unwrap_or(10);
     let mut linked = false;
-    let guard = crate::guard::Guard::load(&lib, device)?;
+    let guard = crate::guard::Guard::load(&lib, device, hooks.as_ref())?;
 
     // This symbol belongs only to the integrated ROS backend. A missing
     // implementation must fail before any commands can be accepted.

@@ -27,6 +27,14 @@ impl Server {
                 op @ ("reset" | "cancel" | "status"),
             ] => (*op, *path, None),
             ["publish", "std_msgs/String", path, "errors"] => ("errors", *path, None),
+            ["publish", "std_msgs/String", path, "state", "on_receive"] => ("state", *path, None),
+            [
+                "publish",
+                "sensor_msgs/JointState",
+                path,
+                "joints",
+                "on_receive",
+            ] => ("joints", *path, None),
             ["publish", "std_msgs/String", path, "state", hz] => ("state", *path, Some(*hz)),
             ["publish", "sensor_msgs/JointState", path, "joints", hz] => {
                 ("joints", *path, Some(*hz))

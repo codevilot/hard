@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4
+
+- Declare SetBool branches, named driver procedures, response messages and timeout locks.
+- Trace subscriptions to field updates, joint publications and fault handling.
+- Bind trusted C SDKs with opaque handles, synchronous position callbacks and structured feedback.
+- Exercise both SDK families and a driver relay with memory-only fixtures and ROS 2 loopback tests.
+
 ## 0.2.3
 
 - Check expanded joint order at compile time and exact controller membership on every supervised feedback sample.

@@ -37,13 +37,37 @@ enum Dispatch<'a> {
     Cooperative(Symbol<'a, Interruptible>),
 }
 
+type Handle = *mut std::ffi::c_void;
+type SharedHandle = std::rc::Rc<std::cell::Cell<Handle>>;
+type Open = unsafe extern "C" fn(*mut Handle) -> i32;
+type Method = unsafe extern "C" fn(Handle) -> i32;
+#[repr(C)]
+struct Status {
+    mode: i32,
+    age_ms: u32,
+}
+struct Sample {
+    value: f64,
+    count: u32,
+}
+unsafe extern "C" fn collect(context: Handle, value: f64) {
+    // SAFETY: c.callback requires one synchronous, non-retained callback.
+    let sample = unsafe { &mut *context.cast::<Sample>() };
+    sample.value = value;
+    sample.count = sample.count.saturating_add(1);
+}
+type Callback = unsafe extern "C" fn(Handle, u32, unsafe extern "C" fn(Handle, f64), Handle) -> i32;
+type HandleStatus = unsafe extern "C" fn(Handle, u32, *mut Status) -> i32;
 type ReadChannel = unsafe extern "C" fn(u32, *mut f64) -> i32;
 type ReadStatus = unsafe extern "C" fn(u32, *mut i32, *mut u32) -> i32;
+enum Reader<'a> {
+    Plain(Symbol<'a, ReadChannel>, Symbol<'a, ReadStatus>),
+    Managed(SharedHandle, Symbol<'a, Callback>, Symbol<'a, HandleStatus>),
+}
 enum FeedbackSource<'a> {
     Provider(Symbol<'a, Poll2>),
     Channel {
-        read: Symbol<'a, ReadChannel>,
-        status: Symbol<'a, ReadStatus>,
+        reader: Reader<'a>,
         id: u32,
         ready: i32,
         off: i32,
@@ -59,7 +83,11 @@ pub struct Guard<'a> {
 }
 
 impl<'a> Guard<'a> {
-    pub fn load(lib: &'a Library, device: &Device) -> Result<Self, String> {
+    pub fn load(
+        lib: &'a Library,
+        device: &Device,
+        hooks: Option<&Hooks<'_>>,
+    ) -> Result<Self, String> {
         let text = |s: &str| CString::new(s).map_err(|e| e.to_string());
         let age = device.stale_ms().ok_or("missing lifecycle")?;
         let joint = text(device.motion().map_or("", |m| &m.joint))?;
@@ -72,12 +100,22 @@ impl<'a> Guard<'a> {
             // SAFETY: explicit channel and status declarations require trusted C signatures.
             let poll = unsafe {
                 FeedbackSource::Channel {
-                    read: lib
-                        .get::<ReadChannel>(symbol.as_bytes())
-                        .map_err(|e| e.to_string())?,
-                    status: lib
-                        .get::<ReadStatus>(fb.symbol.as_bytes())
-                        .map_err(|e| e.to_string())?,
+                    reader: if let Some(h) = hooks.and_then(|h| h.handle.clone()) {
+                        Reader::Managed(
+                            h,
+                            lib.get::<Callback>(symbol.as_bytes())
+                                .map_err(|e| e.to_string())?,
+                            lib.get::<HandleStatus>(fb.symbol.as_bytes())
+                                .map_err(|e| e.to_string())?,
+                        )
+                    } else {
+                        Reader::Plain(
+                            lib.get::<ReadChannel>(symbol.as_bytes())
+                                .map_err(|e| e.to_string())?,
+                            lib.get::<ReadStatus>(fb.symbol.as_bytes())
+                                .map_err(|e| e.to_string())?,
+                        )
+                    },
                     id: ids[0],
                     ready: fb.ready,
                     off: fb.off,
@@ -143,8 +181,7 @@ impl<'a> Guard<'a> {
         let mut code = match &self.poll {
             FeedbackSource::Provider(poll) => unsafe { poll(self.age, &mut data) },
             FeedbackSource::Channel {
-                read,
-                status,
+                reader,
                 id,
                 ready,
                 off,
@@ -155,11 +192,40 @@ impl<'a> Guard<'a> {
                 let mut age = u32::MAX;
                 let start = std::time::Instant::now();
                 // SAFETY: initialized output slots live until each synchronous call returns.
-                let rc = unsafe { read(*id, &mut value) };
-                let rc = if rc == 0 {
-                    unsafe { status(*id, &mut mode, &mut age) }
-                } else {
-                    rc
+                let rc = match reader {
+                    Reader::Plain(read, status) => {
+                        let rc = unsafe { read(*id, &mut value) };
+                        if rc == 0 {
+                            unsafe { status(*id, &mut mode, &mut age) }
+                        } else {
+                            rc
+                        }
+                    }
+                    Reader::Managed(h, read, status) => {
+                        let handle = h.get();
+                        if handle.is_null() {
+                            return (6, -1, f64::NAN, vec![]);
+                        }
+                        let mut sample = Sample {
+                            value: f64::NAN,
+                            count: 0,
+                        };
+                        let mut out = Status { mode, age_ms: age };
+                        // SAFETY: the trusted SDK borrows this sample only until read returns.
+                        let rc = unsafe { read(handle, *id, collect, (&raw mut sample).cast()) };
+                        if rc != 0 {
+                            rc
+                        } else {
+                            if sample.count != 1 {
+                                return (6, -1, f64::NAN, vec![]);
+                            }
+                            value = sample.value;
+                            let rc = unsafe { status(handle, *id, &mut out) };
+                            mode = out.mode;
+                            age = out.age_ms;
+                            rc
+                        }
+                    }
                 };
                 let code = if rc != 0 {
                     4
@@ -238,9 +304,15 @@ impl<'a> Guard<'a> {
 
 type Call = unsafe extern "C" fn() -> i32;
 
+enum Hook<'a> {
+    Plain(Symbol<'a, Call>),
+    Open(Symbol<'a, Open>),
+    Method(Symbol<'a, Method>),
+}
 /// Resolve the entire set before setup. No operation is inferred from a name.
 pub struct Hooks<'a> {
-    calls: std::collections::BTreeMap<&'a str, Symbol<'a, Call>>,
+    calls: std::collections::BTreeMap<&'a str, Hook<'a>>,
+    handle: Option<SharedHandle>,
     plan: &'a hard::Lifecycle,
 }
 
@@ -250,16 +322,61 @@ impl<'a> Hooks<'a> {
             return Ok(None);
         };
         let mut calls = std::collections::BTreeMap::new();
+        let handle = device
+            .interface
+            .as_ref()
+            .and_then(|i| i.library.as_ref())
+            .filter(|l| l.handle)
+            .map(|_| SharedHandle::default());
         for (op, symbol) in &plan.hooks {
-            // SAFETY: trusted definitions declare int32_t fn(void) for each hook.
-            let call = unsafe { lib.get::<Call>(symbol.as_bytes()) }.map_err(|e| e.to_string())?;
-            calls.insert(op.as_str(), call);
+            // SAFETY: the parser checks the full ABI family before any symbol is called.
+            let f = unsafe {
+                if handle.is_none() {
+                    lib.get::<Call>(symbol.as_bytes()).map(Hook::Plain)
+                } else if op == "connect" {
+                    lib.get::<Open>(symbol.as_bytes()).map(Hook::Open)
+                } else {
+                    lib.get::<Method>(symbol.as_bytes()).map(Hook::Method)
+                }
+            }
+            .map_err(|e| e.to_string())?;
+            calls.insert(op.as_str(), f);
         }
-        Ok(Some(Self { calls, plan }))
+        Ok(Some(Self {
+            calls,
+            plan,
+            handle,
+        }))
     }
     pub fn invoke(&self, op: &str) -> (bool, serde_json::Value) {
-        // SAFETY: symbols borrow the live provider and calls are serialized.
-        let rc = unsafe { (self.calls[op])() };
+        // SAFETY: one session thread owns the handle and library. A close
+        // invalidates the pointer even when the SDK returns an error.
+        let rc = unsafe {
+            match (&self.calls[op], &self.handle) {
+                (Hook::Plain(call), None) => call(),
+                (Hook::Open(open), Some(h)) if h.get().is_null() => {
+                    let mut ptr = std::ptr::null_mut();
+                    let rc = open(&mut ptr);
+                    if rc != 0 {
+                        rc
+                    } else if ptr.is_null() {
+                        i32::MIN
+                    } else {
+                        h.set(ptr);
+                        0
+                    }
+                }
+                (Hook::Method(call), Some(h)) if !h.get().is_null() => {
+                    let ptr = if op == "disconnect" {
+                        h.replace(std::ptr::null_mut())
+                    } else {
+                        h.get()
+                    };
+                    call(ptr)
+                }
+                _ => i32::MIN,
+            }
+        };
         (
             rc == 0,
             serde_json::json!({"operation":op,"symbol":self.plan.hooks[op],"raw":rc,"label":self.plan.errors.get(&rc)}),

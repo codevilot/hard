@@ -1,0 +1,38 @@
+hard 0.0.1
+requires runtime 0.2.4
+
+device motor_bench {
+    library motor "handle.so" {
+        bind connect sdk_open c.open
+        bind power_on sdk_enable c.method
+        bind power_off sdk_disable c.method
+        bind cancel sdk_cancel c.method
+        bind disconnect sdk_close c.method
+        bind position sdk_angle c.callback 7 deg
+        bind feedback sdk_status c.handle_status ready 8 off 4
+    }
+    joint wrist
+    lifecycle supervised 150
+    startup_ms 2500
+    every 10ms poll feedback
+    on fault cancel
+    error -7 SUPPLY_DENIED
+    error 29 UNKNOWN_MODE
+    on signal 29 require reconciliation
+
+    server ros2 {
+        service std_srvs/SetBool /bench/power {
+            when request.data == true call motor.power_on
+            when request.data == false call motor.power_off
+        }
+        service std_srvs/Trigger /bench/status {
+            on request respond snapshot
+        }
+        subscribe std_msgs/Empty /bench/read {
+            on receive call motor.position
+            on receive publish joints
+        }
+        publish sensor_msgs/JointState /bench/joints joints on_receive
+        publish std_msgs/String /bench/errors errors
+    }
+}
