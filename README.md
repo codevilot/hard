@@ -8,7 +8,7 @@
 
 **Hardware Abstraction Runtime Definition** is a declarative language and Rust runtime for reading device state and issuing bounded joint commands. A `.hard` file describes one device, its data source, joint order and optional motion limits.
 
-The `hard-runtime` package provides the `hard` CLI and Rust library. Version 0.0.3 supports recorded data, [TCP and UDP observations](docs/bindings.md#transport-blocks), trusted native providers, [C buffers and ROS 2](docs/bindings.md). See [inspection and provider setup](docs/session-v2.md) and [supervised sessions](docs/session.md) before integrating hardware.
+The `hard-runtime` package provides the `hard` CLI and Rust library. Version 0.0.4 supports recorded data, [TCP and UDP observations](docs/bindings.md#transport-blocks), trusted native providers, [C buffers and ROS 2](docs/bindings.md). See [inspection and provider setup](docs/session-v2.md) and [supervised sessions](docs/session.md) before integrating hardware.
 
 For ROS 2 subscriptions, motor monitoring and trajectory actions, build the [integrated Linux transport](docs/bindings.md#built-in-ros-2-transport) and see the [typed device example](examples/ros2/ros2.hard).
 

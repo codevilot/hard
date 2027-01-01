@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.4
+
+- Drain server callbacks before closing the ROS context on SIGINT or SIGTERM.
+- Check both simulated servers for shutdown errors during the integration test.
+
 ## 0.0.3
 
 - Serve ROS 2 services, publish timed state and joint samples, and relay error events.

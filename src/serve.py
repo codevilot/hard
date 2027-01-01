@@ -2,6 +2,7 @@
 import json
 import math
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -11,6 +12,7 @@ import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor, ExternalShutdownException
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
@@ -332,12 +334,23 @@ class Server(Node):
 def main():
     exe, path, data = sys.argv[1:]
     plan = json.loads(data)
-    rclpy.init(args=[])
+    # Default SIGTERM handling invalidates the ROS context while a timer or
+    # service callback can still be publishing. Drain workers before teardown.
+    stopping = False
+
+    def stop(signum, frame):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
+    rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
     node = Server(exe, path, plan)
     executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
     try:
-        executor.spin()
+        while not stopping and rclpy.ok():
+            executor.spin_once(timeout_sec=0.05)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
@@ -348,6 +361,11 @@ def main():
                     node.session.send("interrupt")
                 except (OSError, RuntimeError):
                     pass
+        # Detach first so no more timer callbacks can be scheduled. Let the
+        # current executor cycle finish before its guard conditions disappear.
+        executor.remove_node(node)
+        if rclpy.ok():
+            executor.spin_once(timeout_sec=0.05)
         executor.shutdown()
         if node.session:
             node.session.close()
