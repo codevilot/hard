@@ -32,7 +32,15 @@ source = Path(sys.argv[1] if len(sys.argv) > 1 else "examples/ros2/faults.hard")
 ns = "/fixture_" + uuid.uuid4().hex
 tmp = tempfile.TemporaryDirectory()
 path = Path(tmp.name) / "fixture.hard"
-path.write_text(re.sub(r"(?<=\s)/", ns + "/", source.read_text()))
+fixture = source.read_text().replace("    on fault cancel", """    fault BENCH_DIAGNOSTIC {
+        signal 107
+        source motor.dxl_hw_state
+        when all 0x24
+        on enter cancel
+        recovery manual
+    }
+    on fault cancel""")
+path.write_text(re.sub(r"(?<=\s)/", ns + "/", fixture))
 plan = json.loads(subprocess.check_output([cli, "check", path]))
 t = plan["trajectory"]
 ctrl = t["controller"]
@@ -212,6 +220,7 @@ try:
     assert request("arm")["state"] == "READY"
     inject = True
     fault = request(f"move {joint} {step} 2000")
+    assert any(f["signal_id"] == 107 and f["raw"] == 36 for f in fault["faults"]), fault
     assert cancels == [step] and fault["reconciliation_required"], fault
     assert any(
         f["signal_id"] == 20 and f["policy"]["manual"] for f in fault["faults"]

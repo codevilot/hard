@@ -8,6 +8,7 @@ fn fault_rules_bind_to_the_supervised_session() {
     assert_eq!(p.errors[&20], "MOTOR_OVERHEATED");
     let matches = |raw, torque, age| {
         let f = Feedback {
+            comm_state: 0,
             dxl_hw_state: raw,
             torque_state: torque,
             joint_age_ms: age,
@@ -51,4 +52,35 @@ fn contract_rejects_unexpected_non_target_joint() {
     assert!(
         parse(&s.replace("controller joints axis 1..2", "controller joints axis 2..3")).is_err()
     );
+}
+
+#[test]
+fn register_predicates_and_custom_signals() {
+    let spec = |op: &str| {
+        SPEC.replace("on fault cancel",&format!("fault VENDOR_FLAG {{\nsignal 110\nsource motor.dxl_hw_state\nwhen {op}\ninhibit motion\n}}\non fault cancel"))
+    };
+    for (op, want) in [
+        ("bit 7", true),
+        ("all 0x81", true),
+        ("all 0x82", false),
+        ("any 0x03", true),
+        ("== 129", true),
+        ("== 1", false),
+    ] {
+        let d = parse(&spec(op)).unwrap();
+        let f = d.faults.last().unwrap();
+        assert_eq!(
+            f.matches(&Feedback {
+                dxl_hw_state: 129,
+                torque_state: true,
+                comm_state: 0,
+                joint_age_ms: 0
+            }),
+            want
+        );
+    }
+    for op in ["bit 8", "any 0", "== 0", "all 256"] {
+        assert!(parse(&spec(op)).is_err())
+    }
+    assert!(parse(&spec("bit 3").replace("signal 110", "signal 9")).is_err());
 }

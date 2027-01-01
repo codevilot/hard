@@ -19,6 +19,9 @@ struct Config {
     speed: f64,
     members: *const *const c_char,
     member_count: u32,
+    register_table: *const u32,
+    signal_ids: *const i32,
+    signal_count: u32,
 }
 
 pub fn configure(lib: &libloading::Library, device: &Device, topic: &str) -> Result<(), String> {
@@ -37,7 +40,32 @@ pub fn configure(lib: &libloading::Library, device: &Device, topic: &str) -> Res
         .map(|s| text(s))
         .collect::<Result<Vec<_>, _>>()?;
     let members = names.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+    // Compile every possible register value with the same predicates as replay.
+    // The transport copies the table once and needs no Rust calls on its control loop.
+    let rules: Vec<_> = device
+        .faults
+        .iter()
+        .filter(|r| r.predicate.is_some())
+        .collect();
+    let signals: Vec<_> = rules.iter().map(|r| r.signal).collect();
+    let mut table = [0u32; 256];
+    for raw in 1..=u8::MAX {
+        let sample = hard::Feedback {
+            dxl_hw_state: raw,
+            torque_state: true,
+            joint_age_ms: 0,
+            comm_state: 0,
+        };
+        for (i, rule) in rules.iter().enumerate() {
+            if rule.matches(&sample) {
+                table[usize::from(raw)] |= 1 << i;
+            }
+        }
+    }
     let config = Config {
+        register_table: table.as_ptr(),
+        signal_ids: signals.as_ptr(),
+        signal_count: signals.len() as u32,
         members: members.as_ptr(),
         member_count: members.len() as u32,
         topic: topic.as_ptr(),
@@ -57,7 +85,7 @@ pub fn configure(lib: &libloading::Library, device: &Device, topic: &str) -> Res
     // SAFETY: trusted backend copies the borrowed fields before returning.
     let status = unsafe {
         let configure = lib
-            .get::<unsafe extern "C" fn(*const Config) -> i32>(b"hard_ros_configure_v2")
+            .get::<unsafe extern "C" fn(*const Config) -> i32>(b"hard_ros_configure_v3")
             .map_err(|e| e.to_string())?;
         configure(&config)
     };

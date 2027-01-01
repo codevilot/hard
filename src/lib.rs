@@ -290,14 +290,18 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
         if let Some(name) = fault_name {
             if tokens == ["}"] {
                 let f = FaultRule::parse(name, &fault_lines).map_err(error)?;
-                if faults.iter().any(|other| other.signal == f.signal) {
+                if faults.len() >= 32
+                    || faults
+                        .iter()
+                        .any(|other| other.signal == f.signal || other.name == f.name)
+                {
                     return Err(error("duplicate fault"));
                 }
                 faults.push(f);
                 fault_name = None;
                 fault_lines.clear();
             } else {
-                if fault_lines.len() >= 5 {
+                if fault_lines.len() >= 6 {
                     return Err(error("excessive fault directives"));
                 }
                 fault_lines.push(tokens);

@@ -26,15 +26,19 @@ struct Config {
     double lower, upper, step, speed;
     const char *const *members;
     uint32_t member_count;
+    const uint32_t *register_table;
+    const int32_t *signal_ids;
+    uint32_t signal_count;
 };
 std::string topic_name, controller, bus, joint, action_path;
 std::set<int32_t> body, with_grippers;
 std::set<std::string> expected_joints;
+std::vector<int32_t> register_signals[256];
 uint32_t axes;
 double lower, upper, step, speed;
 }
 
-extern "C" int32_t hard_ros_configure_v2(const Config *c) {
+extern "C" int32_t hard_ros_configure_v3(const Config *c) {
     if (!c || !c->topic || !*c->topic || !topic_name.empty()) return 1;
     try {
         topic_name = c->topic;
@@ -44,6 +48,18 @@ extern "C" int32_t hard_ros_configure_v2(const Config *c) {
         action_path = c->action;
         joint = c->joint;
         axes = c->axes;
+        if (c->signal_count>32 || !c->register_table || !c->signal_ids) return 2;
+        for (unsigned raw=1;raw<256;++raw) {
+            auto &signals=register_signals[raw];
+            // Keep mandatory DYNAMIXEL diagnostics even for legacy definitions.
+            std::set<int32_t> decoded;
+            if (raw&4) decoded.insert(20);
+            if (raw&32) decoded.insert(21);
+            if (raw&~36u) decoded.insert(5);
+            for (unsigned i=0;i<c->signal_count;++i)
+                if (c->register_table[raw] & (1u<<i)) decoded.insert(c->signal_ids[i]);
+            signals.assign(decoded.begin(),decoded.end());
+        }
         if (c->member_count) {
             if (!c->members || c->member_count!=axes) return 2;
             expected_joints.insert(c->members,c->members+c->member_count);
@@ -212,6 +228,8 @@ struct Monitor {
                 const auto count=m.id.size();
                 const std::set<int32_t> reported(m.id.begin(),m.id.end());
                 auto dt=(node->now()-rclcpp::Time(m.header.stamp)).nanoseconds();
+                if (dt>0 && std::chrono::nanoseconds(dt)<=age)
+                    motor_at-=std::chrono::nanoseconds(dt);
                 if (m.comm_state) {motor_code=4;motors.push_back({4,-1,m.comm_state});}
                 else if (dt<0 || std::chrono::nanoseconds(dt)>age) motor_code=3;
                 else if (count!=reported.size() || m.torque_state.size()!=count ||
@@ -224,9 +242,9 @@ struct Monitor {
                         int raw=m.dxl_hw_state[i], id=m.id[i];
                         if (raw) {
                             if (motor_code!=5) {motor_code=5;component=id;}
-                            if (raw & 4) motors.push_back({20,id,raw});
-                            if (raw & 32) motors.push_back({21,id,raw});
-                            if (raw & ~36) motors.push_back({5,id,raw});
+                            if (raw<0 || raw>255) motors.push_back({5,id,raw});
+                            else for (int signal:register_signals[raw])
+                                motors.push_back({signal,id,raw});
                         }
                         if (!m.torque_state[i]) {
                             if (!motor_code) {motor_code=1;component=id;}
@@ -235,7 +253,7 @@ struct Monitor {
                     }
                 }
                 for (const auto &fault:motors)
-                    if (fault.signal==20 || fault.signal==21)
+                    if (fault.signal==20 || fault.signal==21 || fault.signal>=100)
                         pending_critical.emplace(fault.signal,fault);
                 record(motor_code,component);
             });
@@ -244,6 +262,8 @@ struct Monitor {
                 state_at=Clock::now();
                 const auto n=s.joint_names.size();
                 const auto dt=(node->now()-rclcpp::Time(s.header.stamp)).nanoseconds();
+                if (dt>0 && std::chrono::nanoseconds(dt)<=age)
+                    state_at-=std::chrono::nanoseconds(dt);
                 state_code=6;
                 position=NAN;
                 const std::set<std::string> reported(s.joint_names.begin(),s.joint_names.end());
