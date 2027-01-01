@@ -33,3 +33,11 @@ pub fn diff(before: &Device, after: &Device) -> Value {
     let new = targets(after);
     json!({"changes":changes,"added_action_targets":new.difference(&old).collect::<Vec<_>>(),"removed_action_targets":old.difference(&new).collect::<Vec<_>>()})
 }
+
+/// Only static bindings. This command never grants access.
+pub fn capabilities(d: &Device) -> Value {
+    json!({"device":d.name(),"runtime_readiness":"unknown","physical_verification":"unverified",
+        "observe":{"joints":d.joints(),"channels":d.channels,"source":d.source()},
+        "action_targets":targets(d),"control":d.control,"server":d.server,
+        "session":d.lifecycle,"motion":d.motion(),"trajectory":d.trajectory()})
+}

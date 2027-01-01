@@ -27,6 +27,7 @@ Usage:
   hard control FILE start|stop [--instance ID] [--execute]
   hard control FILE move JOINT TARGET_RAD [--instance ID] [--execute]
   hard driver FILE start|stop --execute
+  hard capabilities FILE
   hard diff OLD NEW
   hard check FILE
   hard inspect FILE
@@ -295,7 +296,12 @@ fn run() -> Result<(), String> {
         {
             (mode, file, false)
         }
-        [mode, file] if mode == "check" || mode == "inspect" || mode == "observe" => {
+        [mode, file]
+            if mode == "capabilities"
+                || mode == "check"
+                || mode == "inspect"
+                || mode == "observe" =>
+        {
             (mode, file, false)
         }
         [mode, file, flag] if mode == "observe" && flag == "--allow-network" => (mode, file, false),
@@ -310,6 +316,10 @@ fn run() -> Result<(), String> {
     let device = hard::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if mode == "driver" {
         return driver::request(&device, args[2].to_str().unwrap());
+    }
+    if mode == "capabilities" {
+        println!("{}", hard::review::capabilities(&device));
+        return Ok(());
     }
     if mode == "inspect" {
         return inspect::inspect(&device, path);
