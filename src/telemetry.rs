@@ -10,6 +10,10 @@ pub struct Telemetry {
     pub fields: BTreeMap<String, Field>,
     pub outputs: BTreeMap<String, String>,
     pub rules: Vec<Rule>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub recovery: BTreeMap<String, f64>,
     pub labels: BTreeMap<String, i32>,
 }
 
@@ -111,6 +115,23 @@ impl Telemetry {
                     event: event.to_string(),
                     inhibit: *action == "inhibit_start",
                 });
+            }
+            ["state", name, "when", event]
+                if identifier(name)
+                    && !matches!(*name, "NORMAL" | "UNKNOWN")
+                    && self.rules.iter().any(|r| r.event == *event)
+                    && !self.states.iter().any(|(n, e)| n == name || e == event) =>
+            {
+                self.states.push((name.to_string(), event.to_string()))
+            }
+            ["recover", event, "below", value] if !self.recovery.contains_key(*event) => {
+                let v = number(value)?;
+                if !self.rules.iter().any(|r| {
+                    r.event == *event && matches!(r.op.as_str(), ">" | ">=") && v < r.threshold
+                }) {
+                    return Err("expected lower recovery threshold for a preceding high event");
+                }
+                self.recovery.insert(event.to_string(), v);
             }
             ["classify", label, id]
                 if (identifier(label) || *label == "*") && !self.labels.contains_key(*label) =>

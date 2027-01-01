@@ -49,7 +49,7 @@ assert on.success and json.loads(on.message)["state"] == "READY"
 off = call(power, SetBool.Request(data=False))
 assert off.success and json.loads(off.message)["signal_id"] == 10
 assert driver.wait_for_service(timeout_sec=6)
-until(lambda: values and states and "HIGH_ANGLE" in states[-1]["active_events"])
+until(lambda: values and states and states[-1].get("derived_state") == "HOT" and "HIGH_ANGLE" in states[-1]["active_events"])
 assert math.isclose(values[-1], math.pi/12)
 assert math.isclose(states[-1]["fields"]["angle"], 90)
 until(lambda: blocked.get_subscription_count() and fault.get_subscription_count())

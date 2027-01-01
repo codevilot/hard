@@ -40,7 +40,9 @@ class Telemetry:
                     continue
                 event = rule["event"]
                 if not COMPARE[rule["op"]](value, rule["threshold"]):
-                    self.active.discard(event)
+                    low = self.spec.get("recovery", {}).get(event)
+                    if low is None or value < low:
+                        self.active.discard(event)
                     continue
                 if rule["inhibit"]:
                     self.node.start_inhibited = True
@@ -76,7 +78,12 @@ class Telemetry:
             now = time.monotonic()
             fields = {k: value for k, (value, end) in self.values.items() if end > now}
             missing = self.missing()
-            return dict(fields=fields, missing_inputs=missing,
+            states = self.spec.get("states", [])
+            derived = {}
+            if states:
+                state = next((name for name, event in states if event in self.active), "NORMAL")
+                derived["derived_state"] = state if len(fields) == len(self.spec["fields"]) else "UNKNOWN"
+            return dict(**derived, fields=fields, missing_inputs=missing,
                         active_events=sorted(r["event"] for r in self.spec["rules"]
                                              if r["event"] in self.active and r["field"] in fields),
                         start_inhibited=self.node.uncertain or self.node.start_inhibited or bool(missing))

@@ -9,6 +9,8 @@ device display {
         input std_msgs/Float64 /demo/degrees angle
         map reversed joint elbow scale -1 offset 0
         when angle >= 85 emit HIGH_ANGLE
+        recover HIGH_ANGLE below 80
+        state HOT when HIGH_ANGLE
         publish std_msgs/Float64 /demo/reversed reversed
         publish std_msgs/String /demo/state state 10hz
         publish std_msgs/String /demo/errors errors

@@ -7,6 +7,8 @@ const DISPLAY: &str = include_str!("../examples/telemetry/display.hard");
 #[test]
 fn reject_ambiguous_or_unsafe_bindings() {
     for bad in [
+        DISPLAY.replace("below 80", "below 86"),
+        DISPLAY.replace("when HIGH_ANGLE", "when ABSENT"),
         SWITCH.replace("off 4", "off 8"),
         SWITCH.replace("sdk_status", "sdk_angle"),
         SWITCH.replace("sdk_cancel", "sdk_status"),
