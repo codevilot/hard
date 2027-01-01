@@ -234,7 +234,7 @@ fn run() -> Result<(), String> {
             &["--allow-native", "--allow-power"]
         } else if server.endpoints.contains_key("driver") {
             &["--allow-driver"]
-        } else if matches!(device.source(), Source::Ros { .. }) {
+        } else if matches!(device.source(), Source::Ros { .. } | Source::Scan { .. }) {
             &["--allow-ros"]
         } else {
             &["--allow-native"]
@@ -350,6 +350,10 @@ fn run() -> Result<(), String> {
             if !data.trim_start().starts_with('{') {
                 return Err("expected one JSON object".into());
             }
+            if !device.channels.is_empty() {
+                println!("{}", device.read_channels(&data)?);
+                return Ok(());
+            }
             let frame = serde_json::from_str(&data).map_err(|e| format!("invalid frame: {e}"))?;
             device.select(frame)?
         }
@@ -359,6 +363,7 @@ fn run() -> Result<(), String> {
                 | Source::Channel { library, .. }
                 | Source::Buffer { library, .. }
                 | Source::FloatBuffer { library, .. } => Some(library.as_str()),
+                Source::Scan { .. } => return Err("LaserScan requires serve --allow-ros".into()),
                 Source::Ros { .. } => None,
                 Source::Stdin | Source::Tcp { .. } | Source::Udp { .. } => unreachable!(),
             };

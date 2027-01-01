@@ -108,6 +108,9 @@ class Server(Node):
         self.telemetry = Telemetry(self, spec)
         if spec["sample_hz"]:
             self.create_timer(1 / spec["sample_hz"], lambda: self.read_sensor(exe, path))
+        elif plan["source"]["kind"] == "ros2.laser_scan":
+            from sensor_msgs.msg import LaserScan
+            self.create_subscription(LaserScan, plan["source"]["topic"], self.scan, qos_profile_sensor_data)
         elif self.readonly:
             self.create_subscription(JointState, plan["source"]["topic"],
                                      self.receive, qos_profile_sensor_data)
@@ -225,6 +228,17 @@ class Server(Node):
         self.frame = {"state": "UNKNOWN", "error": str(exc)}
         self.error(self.frame)
 
+    def scan(self, msg):
+        spec = self.plan["channels"]["ranges"]
+        self.latest = None
+        if (msg.header.frame_id != spec["frame"] or len(msg.ranges) != spec["count"]
+                or not all(math.isfinite(x) for x in (msg.range_min, msg.range_max,
+                                                      msg.angle_min, msg.angle_increment))
+                or not 0 <= msg.range_min < msg.range_max or msg.angle_increment == 0):
+            self.error({"error": "INVALID_SCAN"})
+            return
+        self.latest = (time.monotonic(), msg)
+
     def receive(self, msg):
         if len(msg.name) != len(msg.position) or len(set(msg.name)) != len(msg.name):
             self.latest = None
@@ -262,10 +276,17 @@ class Server(Node):
         return latest[1] if 0 <= delta <= self.age * 1e9 else None
 
     def status(self):
-        available = self.sample() is not None
+        sample = self.sample()
+        available = sample is not None
         frame = self.frame
         if self.readonly:
             frame = {"state": "FRESH" if available else "UNAVAILABLE"}
+        if available and self.plan["source"]["kind"] == "ros2.laser_scan":
+            stamp = sample.header.stamp
+            frame["stamp_ns"] = stamp.sec * 10**9 + stamp.nanosec
+            frame["channels"] = {"ranges": dict(self.plan["channels"]["ranges"],
+                angle_min_rad=sample.angle_min, angle_increment_rad=sample.angle_increment,
+                values=[v if sample.range_min <= v <= sample.range_max else None for v in sample.ranges])}
         return json.dumps(dict(frame, busy=self.busy.locked(), sample_available=available,
                                **self.telemetry.snapshot(), last_error=self.last_error))
 

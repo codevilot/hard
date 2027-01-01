@@ -10,6 +10,9 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
         Source::Tcp { .. } | Source::Udp { .. } => {
             return Err("network sources have no native library".into());
         }
+        Source::Scan { .. } => {
+            return Err("LaserScan uses a ROS subscription without a native library".into());
+        }
         Source::Stdin => return Err("no library for stdin source".into()),
         Source::Channel {
             library, symbol, ..

@@ -1,0 +1,11 @@
+hard 0.0.1
+requires runtime 0.0.9
+device rangefinder {
+    subscribe sensor_msgs/LaserScan /bench/scan
+    channel ranges m 3 frame laser
+    server ros2 {
+        freshness 250ms
+        service std_srvs/Trigger /bench/ranges status
+        publish std_msgs/String /bench/errors errors
+    }
+}

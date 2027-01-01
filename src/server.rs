@@ -70,6 +70,13 @@ impl Server {
                 return Err("observation server requires read-only endpoints");
             }
             return match d.source() {
+                Source::Scan { topic }
+                    if !has("joints")
+                        && !ep.values().any(|v| v == topic)
+                        && (has("status") || has("state")) =>
+                {
+                    Ok(())
+                }
                 Source::Ros { topic } if !ep.values().any(|v| v == topic) => Ok(()),
                 Source::Channel { .. } | Source::Buffer { .. } | Source::FloatBuffer { .. } => {
                     Ok(())

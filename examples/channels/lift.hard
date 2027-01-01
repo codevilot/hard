@@ -1,0 +1,7 @@
+hard 0.0.1
+requires runtime 0.0.9
+device lift {
+    observe stdin
+    channel height m 1 frame base
+    channel load N 1 frame carriage
+}

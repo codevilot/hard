@@ -165,7 +165,7 @@ impl Telemetry {
             return Err("rule requires a known field and inhibit_start requires a driver");
         }
         let mut paths: BTreeSet<&str> = ep.values().map(String::as_str).collect();
-        if let Source::Ros { topic } = d.source() {
+        if let Source::Ros { topic } | Source::Scan { topic } = d.source() {
             paths.insert(topic);
         }
         paths.extend(d.fault_topic.as_deref());

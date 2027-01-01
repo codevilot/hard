@@ -5,6 +5,8 @@
 //! assert_eq!(arm.joints(), ["j1", "j2"]);
 //! # Ok::<(), hard::Diagnostic>(())
 //! ```
+mod channel;
+pub use channel::Channel;
 mod control;
 pub use control::Control;
 mod flow;
@@ -47,6 +49,8 @@ pub enum Source {
         symbol: String,
         ids: Vec<u32>,
     },
+    #[serde(rename = "ros2.laser_scan")]
+    Scan { topic: String },
     /// A standard sensor_msgs/msg/JointState subscription.
     #[serde(rename = "ros2.joint_state")]
     Ros { topic: String },
@@ -115,6 +119,8 @@ pub struct Device {
     device: String,
     source: Source,
     joints: Vec<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub channels: std::collections::BTreeMap<String, Channel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     motion: Option<Motion>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,6 +192,7 @@ impl Device {
 pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     let mut device = None;
     let mut source = None;
+    let mut channels = std::collections::BTreeMap::new();
     let mut joints = Vec::<String>::new();
     let mut version = None;
     let mut requires = None;
@@ -404,7 +411,34 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                 if source.is_none() {
                     return Err(error("missing observe declaration"));
                 }
-                if joints.is_empty() {
+                if !channels.is_empty()
+                    && (!joints.is_empty()
+                        || !matches!(
+                            source,
+                            Some(
+                                Source::Stdin
+                                    | Source::Tcp { .. }
+                                    | Source::Udp { .. }
+                                    | Source::Scan { .. }
+                            )
+                        ))
+                {
+                    return Err(error(
+                        "physical channels require a separate JSON or LaserScan device",
+                    ));
+                }
+                if matches!(source, Some(Source::Scan { .. }))
+                    && (channels.len() != 1
+                        || !channels
+                            .get("ranges")
+                            .is_some_and(|c: &Channel| c.unit == "m")
+                        || server.is_none())
+                {
+                    return Err(error(
+                        "LaserScan requires one ranges channel in metres and a server",
+                    ));
+                }
+                if joints.is_empty() && channels.is_empty() {
                     return Err(error("missing joint selection"));
                 }
                 if let Some(rule) = &motion
@@ -617,6 +651,26 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                 });
             }
             ["on", "fault", "cancel"] if !cancel => cancel = true,
+            ["channel", name, u, count, "frame", frame]
+                if identifier(name) && channels.len() < 64 =>
+            {
+                if channels
+                    .insert(
+                        name.to_string(),
+                        Channel::new(u, count, frame).map_err(error)?,
+                    )
+                    .is_some()
+                {
+                    return Err(error("duplicate channel"));
+                }
+            }
+            ["subscribe", "sensor_msgs/LaserScan", topic]
+                if ros_name(topic) && source.is_none() =>
+            {
+                source = Some(Source::Scan {
+                    topic: topic.to_string(),
+                });
+            }
             ["subscribe", "sensor_msgs/JointState", topic]
             | ["observe", "ros2.joint_state", topic]
                 if ros_name(topic) && source.is_none() =>
@@ -739,6 +793,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
             .map_err(eof)?;
     }
     let result = Device {
+        channels,
         requires,
         control,
         server,
