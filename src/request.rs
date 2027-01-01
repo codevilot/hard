@@ -1,0 +1,63 @@
+//! Planning is offline. Only an explicit execution request can start ROS.
+use hard::Device;
+use serde_json::json;
+use std::{ffi::OsString, process::Command};
+
+pub fn run(device: &Device, args: &[OsString]) -> Result<(), String> {
+    let spec = device
+        .control
+        .as_ref()
+        .ok_or("missing control ros2 block")?;
+    let args = args
+        .iter()
+        .map(|v| v.to_str().ok_or("expected UTF-8 arguments"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let execute = args.ends_with(&["--execute"]);
+    let args = if execute {
+        &args[..args.len() - 1]
+    } else {
+        &args[..]
+    };
+    let mut request = match args {
+        [op @ ("start" | "stop")] => {
+            json!({"operation":op,"endpoint":spec.service,"effect":if *op=="start"{&spec.start_effect}else{&spec.stop_effect}})
+        }
+        ["move", joint, target] => {
+            let action = spec
+                .route(device.joints(), joint)
+                .ok_or("joint outside configured action routes")?;
+            let target = target
+                .parse::<f64>()
+                .ok()
+                .filter(|t| t.is_finite())
+                .ok_or("expected a finite target in radians")?;
+            json!({"operation":"move","endpoint":action,"joint":joint,"target_rad":target,
+            "duration_ms":spec.duration_ms,"max_step_rad":spec.max_step,"tolerance_rad":spec.tolerance})
+        }
+        _ => {
+            return Err(
+                "expected start, stop or move JOINT TARGET_RAD followed by optional --execute"
+                    .into(),
+            );
+        }
+    };
+    request["device"] = json!(device.name());
+    request["supervisor"] = json!(&spec.supervisor);
+    if !execute {
+        request["executed"] = json!(false);
+        println!("{request}");
+        return Ok(());
+    }
+    let mut cmd = Command::new("/usr/bin/python3");
+    cmd.arg("-c")
+        .arg(include_str!("request.py"))
+        .arg(json!(device).to_string())
+        .arg(request.to_string());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(cmd.exec().to_string())
+    }
+    #[cfg(not(unix))]
+    Err("live ROS requests require Unix".into())
+}

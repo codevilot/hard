@@ -192,3 +192,13 @@ impl Telemetry {
         Ok(())
     }
 }
+
+impl Telemetry {
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.fields
+            .values()
+            .filter(|f| f.kind != "joint")
+            .map(|f| f.source.as_str())
+            .chain(self.outputs.values().map(String::as_str))
+    }
+}

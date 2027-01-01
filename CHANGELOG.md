@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.7
+
+- Preview a typed SetBool request or route a single joint to a FollowJointTrajectory server offline.
+- Require an explicit execution flag and a fresh independent per-request grant for outbound commands.
+- Bound the requested step, request cancellation on lost supervision and verify the measured target after completion.
+- Exercise the client against isolated ROS fixtures, including missing permission, delayed feedback and cancellation.
+
 ## 0.0.6
 
 - Read C SDK channels by ID. Use explicit feedback and five lifecycle calls for compatible single-channel devices without HARD exports.

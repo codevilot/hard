@@ -5,6 +5,8 @@
 //! assert_eq!(arm.joints(), ["j1", "j2"]);
 //! # Ok::<(), hard::Diagnostic>(())
 //! ```
+mod control;
+pub use control::Control;
 mod flow;
 mod lifecycle;
 mod server;
@@ -130,6 +132,8 @@ pub struct Device {
     pub lifecycle: Option<Lifecycle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<Server>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<Control>,
 }
 
 /// One-based source line and an actionable diagnostic.
@@ -200,6 +204,8 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     let mut has_transport = false;
     let mut server: Option<Server> = None;
     let mut serving = false;
+    let mut controlling = false;
+    let mut control: Option<Control> = None;
     let mut event = None;
     let mut steps = Vec::new();
     let mut scoped = false;
@@ -257,6 +263,22 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
             } else {
                 server.as_mut().unwrap().add(&tokens).map_err(error)?;
             }
+            continue;
+        }
+        if controlling {
+            if tokens == ["}"] {
+                controlling = false;
+            } else {
+                control.as_mut().unwrap().add(&tokens).map_err(error)?;
+            }
+            continue;
+        }
+        if block.is_none() && tokens == ["control", "ros2", "{"] {
+            if control.is_some() {
+                return Err(error("duplicate control block"));
+            }
+            controlling = true;
+            control = Some(Control::default());
             continue;
         }
         if block.is_none() && tokens == ["server", "ros2", "{"] {
@@ -689,6 +711,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
             .map_err(eof)?;
     }
     let result = Device {
+        control,
         server,
         lifecycle,
         hard: version.unwrap(),
@@ -716,6 +739,9 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     };
     if let Some(server) = &result.server {
         server.validate(&result).map_err(eof)?;
+    }
+    if let Some(c) = &result.control {
+        c.validate(&result).map_err(eof)?;
     }
     Ok(result)
 }

@@ -1,0 +1,14 @@
+hard 0.0.1
+device test_arm {
+    subscribe sensor_msgs/JointState /bench/positions
+    joints axis_ 1..2
+    control ros2 {
+        service std_srvs/SetBool /bench/enable
+        start launch_driver
+        stop stop_driver
+        supervisor /bench/permit 150ms
+        fault_topic /bench/error
+        single_joint 2000ms max_step 0.008 tolerance 0.0005
+        action control_msgs/FollowJointTrajectory /bench/arm/follow_joint_trajectory axis_1 through axis_2
+    }
+}

@@ -1,6 +1,6 @@
 [package]
 name = "hard-runtime"
-version = "0.0.6"
+version = "0.0.7"
 edition = "2024"
 license = "BSD-3-Clause"
 description = "Declarative joint observations and bounded native position commands"

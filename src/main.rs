@@ -3,6 +3,7 @@ mod guard;
 mod inspect;
 #[cfg(feature = "network")]
 mod network;
+mod request;
 mod ros;
 mod session;
 mod worker;
@@ -23,6 +24,8 @@ Usage:
   hard serve FILE --allow-native [--allow-power] [--execute]
   hard serve FILE --allow-ros
   hard serve FILE --allow-driver
+  hard control FILE start|stop [--execute]
+  hard control FILE move JOINT TARGET_RAD [--execute]
   hard driver FILE start|stop --execute
   hard check FILE
   hard inspect FILE
@@ -173,6 +176,14 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let child = args.first().is_some_and(|arg| arg == "__worker");
     let args = if child { &args[1..] } else { &args[..] };
+    if let [mode, file, rest @ ..] = args
+        && mode == "control"
+        && !child
+    {
+        let text = bounded(fs::File::open(file).map_err(|e| e.to_string())?, 65536)?;
+        let device = hard::parse(&text).map_err(|e| e.to_string())?;
+        return request::run(&device, rest);
+    }
     if let [mode, file, allow, rest @ ..] = args
         && (mode == "session" || mode == "__session")
         && allow == "--allow-native"
