@@ -1,3 +1,4 @@
+mod draft;
 mod driver;
 mod guard;
 mod inspect;
@@ -28,6 +29,7 @@ Usage:
   hard control FILE move JOINT TARGET_RAD [--instance ID] [--execute]
   hard driver FILE start|stop --execute
   hard capabilities FILE
+  hard simulate FILE FIXTURES.jsonl
   hard diff OLD NEW
   hard check FILE
   hard inspect FILE
@@ -179,12 +181,27 @@ fn run() -> Result<(), String> {
     let child = args.first().is_some_and(|arg| arg == "__worker");
     let args = if child { &args[1..] } else { &args[..] };
     if let [mode, a, b] = args
-        && mode == "diff"
+        && (mode == "simulate" || mode == "diff")
     {
         let read = |p: &std::ffi::OsString| -> Result<Device, String> {
             let text = bounded(fs::File::open(p).map_err(|e| e.to_string())?, 65536)?;
             hard::parse(&text).map_err(|e| e.to_string())
         };
+        if mode == "simulate" {
+            let d = read(a)?;
+            let data = bounded(
+                fs::File::open(b).map_err(|e| e.to_string())?,
+                4 * 1024 * 1024,
+            )?;
+            if data.trim().is_empty() {
+                return Err("empty fixture".into());
+            }
+            for (i, line) in data.lines().enumerate() {
+                let v = draft::replay(&d, line).map_err(|e| format!("frame {}: {e}", i + 1))?;
+                println!("{v}");
+            }
+            return Ok(());
+        }
         println!("{}", hard::review::diff(&read(a)?, &read(b)?));
         return Ok(());
     }
