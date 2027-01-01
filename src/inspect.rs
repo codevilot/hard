@@ -27,6 +27,9 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
         Source::Native { library } => Some(library.as_str()),
         Source::Ros { .. } => {
             required.push("hard_ros_configure_v3");
+            if device.faults.iter().any(|f| f.needs_approval()) {
+                required.push("hard_ros_reset_v1");
+            }
             None
         }
     };

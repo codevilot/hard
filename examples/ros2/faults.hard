@@ -1,5 +1,5 @@
 hard 0.0.1
-requires runtime 0.2.0
+requires runtime 0.2.3
 
 device bench {
     transport ros2 {
@@ -37,6 +37,16 @@ device bench {
         source joint_states
         timeout 150ms
         inhibit motion
+    }
+    fault COMMUNICATION_LOST {
+        source motor.comm_state
+        when != 0
+        inhibit motion
+        recovery {
+            require fresh_feedback
+            require controller_ready
+            require operator_approval
+        }
     }
     motion axis2 -0.5 0.5 0.005 0.005
     on fault cancel

@@ -24,7 +24,7 @@ import rclpy
 from rclpy.action import ActionServer, CancelResponse
 from control_msgs.action import FollowJointTrajectory as Follow
 from control_msgs.msg import JointTrajectoryControllerState
-from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from dynamixel_interfaces.msg import DynamixelState
 
 cli = os.environ.get("HARD_BIN", "target/debug/hard")
@@ -32,14 +32,17 @@ source = Path(sys.argv[1] if len(sys.argv) > 1 else "examples/ros2/faults.hard")
 ns = "/fixture_" + uuid.uuid4().hex
 tmp = tempfile.TemporaryDirectory()
 path = Path(tmp.name) / "fixture.hard"
-fixture = source.read_text().replace("    on fault cancel", """    fault BENCH_DIAGNOSTIC {
+fixture = source.read_text().replace(
+    "    on fault cancel",
+    """    fault BENCH_DIAGNOSTIC {
         signal 107
         source motor.dxl_hw_state
         when all 0x24
         on enter cancel
         recovery manual
     }
-    on fault cancel""")
+    on fault cancel""",
+)
 path.write_text(re.sub(r"(?<=\s)/", ns + "/", fixture))
 plan = json.loads(subprocess.check_output([cli, "check", path]))
 t = plan["trajectory"]
@@ -105,12 +108,15 @@ action = ActionServer(
 
 
 mismatch = False
+communication = 0
+approval = None
 
 
 def publish():
     stamp = node.get_clock().now().to_msg()
     m = DynamixelState()
     m.header.stamp = stamp
+    m.comm_state = communication
     m.id = t["motors"]
     m.dxl_hw_state = [raw] + [0] * (len(m.id) - 1)
     m.torque_state = [torque] + [True] * (len(m.id) - 1)
@@ -131,7 +137,12 @@ def publish():
             msg.header.stamp = stamp
             msg.status = [
                 DiagnosticStatus(
-                    name=ctrl, hardware_id=sub.node_name, message="GRANTED"
+                    name=ctrl,
+                    hardware_id=sub.node_name,
+                    message="GRANTED",
+                    values=[]
+                    if approval is None
+                    else [KeyValue(key="reset_approval", value=str(approval))],
                 )
             ]
             auth.publish(msg)
@@ -218,6 +229,38 @@ try:
     assert reset()["state"] == "DISCONNECTED"
     assert request("connect")["state"] == "CONNECTED"
     assert request("arm")["state"] == "READY"
+    # A missing grant, a wrong ticket and a ticket from an earlier recovery
+    # cannot clear the fault. Successful reset still requires reconnect and arm.
+    for attempt in range(2):
+        communication = 1
+        assert request()["signal_id"] == 4
+        assert reset()["request_error"] == "FAULT_STILL_ACTIVE"
+        communication = 0
+        spin(0.25)
+        pending = reset()
+        assert pending["request_error"] == "OPERATOR_APPROVAL_REQUIRED", pending
+        ticket = pending["reset_ticket"]
+        assert ticket and ticket != approval
+        approval = ticket + 10
+        spin(0.15)
+        assert reset()["request_error"] == "OPERATOR_APPROVAL_REQUIRED"
+        approval = ticket
+        spin(0.15)
+        if attempt == 0:
+            # A later health failure must invalidate even a matching grant.
+            stale = True
+            spin(0.3)
+            stale = False
+            spin(0.25)
+            renewed = reset()
+            assert renewed["request_error"] == "OPERATOR_APPROVAL_REQUIRED", renewed
+            assert renewed["reset_ticket"] != approval
+            approval = renewed["reset_ticket"]
+            spin(0.15)
+        assert reset()["state"] == "DISCONNECTED"
+        assert request("connect")["state"] == "CONNECTED"
+        assert request("arm")["state"] == "READY"
+    assert goals == [step, 0.0]
     inject = True
     fault = request(f"move {joint} {step} 2000")
     assert any(f["signal_id"] == 107 and f["raw"] == 36 for f in fault["faults"]), fault

@@ -171,6 +171,9 @@ struct Monitor {
     rclcpp::Subscription<Event>::SharedPtr events;
     Clock::time_point authority_at{};
     int authority_code=12;
+    uint64_t reset_ticket=0;
+    int64_t reset_after=0;
+    bool reset_approved=false;
     int stop_samples=0;
     std::vector<hard_fault> motors, notices;
     // A clean sample during cancellation must not erase a critical signal
@@ -191,10 +194,21 @@ struct Monitor {
                 authority_at=Clock::now();
                 auto dt=(node->now()-rclcpp::Time(msg.header.stamp)).nanoseconds();
                 int code=12;
+                reset_approved=false;
                 if (dt>=0 && std::chrono::nanoseconds(dt)<=age && msg.status.size()==1) {
                     const auto &s=msg.status.front();
                     if (s.name==controller && s.hardware_id==node->get_name()) {
-                        if (s.level==0 && s.message=="GRANTED") code=0;
+                        if (s.level==0 && s.message=="GRANTED") {
+                            code=0;
+                            if (reset_ticket && rclcpp::Time(msg.header.stamp).nanoseconds()>reset_after) {
+                                unsigned count=0;
+                                for (const auto &v:s.values) if (v.key=="reset_approval") {
+                                    ++count;
+                                    reset_approved=(v.value==std::to_string(reset_ticket));
+                                }
+                                reset_approved=reset_approved && count==1;
+                            }
+                        }
                         else if (s.message=="EMERGENCY_STOP") code=9;
                         else if (s.level!=0) code=5;
                     }
@@ -230,7 +244,11 @@ struct Monitor {
                 auto dt=(node->now()-rclcpp::Time(m.header.stamp)).nanoseconds();
                 if (dt>0 && std::chrono::nanoseconds(dt)<=age)
                     motor_at-=std::chrono::nanoseconds(dt);
-                if (m.comm_state) {motor_code=4;motors.push_back({4,-1,m.comm_state});}
+                if (m.comm_state) {
+                    motor_code=4;
+                    motors.push_back({4,-1,m.comm_state});
+                    pending_critical.emplace(4,motors.back());
+                }
                 else if (dt<0 || std::chrono::nanoseconds(dt)>age) motor_code=3;
                 else if (count!=reported.size() || m.torque_state.size()!=count ||
                     m.dxl_hw_state.size()!=count || (reported!=body && reported!=with_grippers) ||
@@ -391,6 +409,21 @@ struct Monitor {
     }
 };
 std::unique_ptr<Monitor> monitor;
+}
+
+// Only the current session's fresh, matching supervisor may attest a reset.
+extern "C" int32_t hard_ros_reset_v1(uint64_t ticket) {
+    if (!monitor || !ticket) return 0;
+    try {
+        if (ticket!=monitor->reset_ticket) {
+            monitor->reset_ticket=ticket;
+            monitor->reset_approved=false;
+            monitor->reset_after=monitor->node->now().nanoseconds();
+            return 0;
+        }
+        return monitor->reset_approved && monitor->authority_code==0 &&
+            monitor->authority_at>=Clock::now()-monitor->age;
+    } catch (...) {return 0;}
 }
 
 int32_t hard_setup_v2(uint32_t startup,const char *errors,const char *owner) {

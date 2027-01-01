@@ -46,6 +46,7 @@ fn main() {
     }
     for symbol in [
         "hard_ros_configure_v3",
+        "hard_ros_reset_v1",
         "hard_abi",
         "hard_read_v1",
         "hard_setup_v2",

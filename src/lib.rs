@@ -227,6 +227,8 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     let mut control: Option<Control> = None;
     let mut event = None;
     let mut steps = Vec::new();
+    let mut recovery = None;
+    let mut requirements = Vec::new();
     let mut fault_name = None;
     let mut fault_lines = Vec::new();
     let mut faults = Vec::<FaultRule>::new();
@@ -288,8 +290,32 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
             continue;
         }
         if let Some(name) = fault_name {
+            if recovery == Some(true) {
+                match tokens.as_slice() {
+                    ["}"] if !requirements.is_empty() => recovery = Some(false),
+                    [
+                        "require",
+                        req @ ("fresh_feedback" | "controller_ready" | "operator_approval"),
+                    ] if !requirements.contains(req) => requirements.push(*req),
+                    _ => return Err(error("invalid, duplicate or empty recovery requirement")),
+                }
+                continue;
+            }
+            if tokens == ["recovery", "{"] {
+                if recovery.is_some() {
+                    return Err(error("duplicate recovery block"));
+                }
+                recovery = Some(true);
+                continue;
+            }
             if tokens == ["}"] {
-                let f = FaultRule::parse(name, &fault_lines).map_err(error)?;
+                let mut f = FaultRule::parse(name, &fault_lines).map_err(error)?;
+                if recovery.take().is_some() {
+                    if f.manual {
+                        return Err(error("manual recovery cannot be overridden"));
+                    }
+                    f.recovery = requirements.drain(..).map(str::to_string).collect();
+                }
                 if faults.len() >= 32
                     || faults
                         .iter()
@@ -793,6 +819,19 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                 return Err(error(
                     "invalid observe source or arguments for this HARD version",
                 ));
+            }
+            [kind @ ("expect" | "controller"), "members", members @ ..] if !members.is_empty() => {
+                let list = if *kind == "expect" {
+                    &mut expected
+                } else {
+                    &mut controller_joints
+                };
+                for &name in members {
+                    if !joint_name(name) || list.len() >= LIMIT || list.iter().any(|n| n == name) {
+                        return Err(error("invalid or duplicate joint contract"));
+                    }
+                    list.push(name.to_string());
+                }
             }
             [kind @ ("expect" | "controller"), "joints", prefix, span] if identifier(prefix) => {
                 let (a, b) = span

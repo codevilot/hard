@@ -84,3 +84,32 @@ fn register_predicates_and_custom_signals() {
     }
     assert!(parse(&spec("bit 3").replace("signal 110", "signal 9")).is_err());
 }
+
+#[test]
+fn scoped_recovery_is_explicit_and_cannot_override_a_lock() {
+    let d = parse(SPEC).unwrap();
+    let rule = d.faults.iter().find(|f| f.signal == 4).unwrap();
+    assert!(rule.matches(&Feedback {
+        dxl_hw_state: 0,
+        comm_state: 7,
+        torque_state: true,
+        joint_age_ms: 0
+    }));
+    assert!(rule.needs_approval());
+    for bad in [
+        SPEC.replace("require operator_approval", "require fresh_feedback"),
+        SPEC.replace("require operator_approval", "require auto_resume"),
+        SPEC.replace("recovery {", "recovery manual\nrecovery {"),
+        SPEC.replace("recovery {", "recovery {\nrecovery {"),
+        SPEC.replace("recovery {", "on enter cancel\nrecovery {"),
+        SPEC.replace("recovery {", "recovery {\n}"),
+    ] {
+        assert!(parse(&bad).is_err(), "{bad}")
+    }
+    let named = SPEC.replace(
+        "joints axis 1..2",
+        "joints axis 1..2\ncontroller members axis2 axis1\nexpect members axis1 axis2",
+    );
+    assert!(parse(&named).is_ok());
+    assert!(parse(&named.replace("axis2 axis1", "axis2 axis2")).is_err());
+}

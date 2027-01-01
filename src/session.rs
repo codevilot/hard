@@ -183,6 +183,20 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
     let mut linked = false;
     let guard = crate::guard::Guard::load(&lib, device)?;
 
+    // This symbol belongs only to the integrated ROS backend. A missing
+    // implementation must fail before any commands can be accepted.
+    let approval = if device.faults.iter().any(|r| r.needs_approval()) {
+        // SAFETY: ROS providers are built in, and lib outlives this session.
+        Some(
+            unsafe { lib.get::<unsafe extern "C" fn(u64) -> i32>(b"hard_ros_reset_v1") }
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    let mut requires_approval = false;
+    let mut ticket = None;
+    let mut generation = 0u64;
     let mut locked = false;
     let mut latched = Vec::new();
     let mut last_faults = Vec::new();
@@ -252,6 +266,11 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
             }
         }
 
+        let approved = match (ticket, approval.as_ref()) {
+            // SAFETY: single worker thread, scalar argument, no borrowed buffers.
+            (Some(id), Some(check)) if code == 0 && !locked => unsafe { check(id) == 1 },
+            _ => false,
+        };
         let args: Vec<_> = event.split_ascii_whitespace().collect();
         match args.as_slice() {
             ["disconnect"] => {
@@ -320,6 +339,9 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
                 } else {
                     "FAULT_STILL_ACTIVE"
                 });
+            }
+            ["reset"] if state == "FAULT" && requires_approval && !approved => {
+                error = Some("OPERATOR_APPROVAL_REQUIRED");
             }
             ["reset"] if state == "FAULT" && linked => {
                 latched.clear();
@@ -432,6 +454,29 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
         if state == "FAULT" && event.is_empty() && faults != last_faults {
             event = "diagnostics"
         }
+        if state == "FAULT" {
+            requires_approval |= device.faults.iter().any(|rule| {
+                rule.needs_approval()
+                    && (code == rule.signal || faults.iter().any(|f| f.signal == rule.signal))
+            });
+            if code != 0 || locked {
+                ticket = None
+            } else if requires_approval && ticket.is_none() {
+                generation = generation
+                    .checked_add(1)
+                    .ok_or("reset generation exhausted")?;
+                ticket = Some(generation);
+                // SAFETY: this registers a new request. Earlier attestations are discarded.
+                if let Some(check) = &approval {
+                    unsafe {
+                        check(generation);
+                    }
+                }
+            }
+        } else {
+            ticket = None;
+            requires_approval = false;
+        }
         last_faults = faults.clone();
         if !event.is_empty() {
             let (err, component) = failure.map_or((error, id), |(r, i)| (Some(r), i));
@@ -462,6 +507,8 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
                 "faults":faults.iter().map(detail).collect::<Vec<_>>(),
                 "latched_faults":latched.iter().map(detail).collect::<Vec<_>>(),
                 "component":(component>=0).then_some(component),
+                "reset_ticket":ticket,"operator_approval_required":requires_approval,
+                "reset_approved":ticket.is_some() && approved,
                 "signal":reason(code),"position":(code==0 && pos.is_finite()).then_some(pos)})
             );
             if event == "disconnect" {

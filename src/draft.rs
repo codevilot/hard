@@ -16,7 +16,7 @@ pub fn replay(d: &Device, line: &str) -> Result<Value, String> {
                 .filter(|r| r.matches(&input.feedback))
                 .collect();
             return Ok(
-                json!({"matched_rules":rules,"reconciliation_required":rules.iter().any(|r|r.manual),"executed":false}),
+                json!({"matched_rules":rules,"operator_approval_required":rules.iter().any(|r|r.needs_approval()),"reconciliation_required":rules.iter().any(|r|r.manual),"executed":false}),
             );
         }
     }

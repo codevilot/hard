@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.3
+
+- Check expanded joint order at compile time and exact controller membership on every supervised feedback sample.
+- Add bit, mask and byte equality predicates for custom motor diagnostics. Retain mandatory hardware checks.
+- Require a fresh, session-specific supervisor attestation for configured recovery after communication loss. Never automatically resume motion.
+
+Rebuild the integrated ROS backend. Declare controller membership before starting a session that observes more joints than its controller manages.
+
+[Syntax, migration and operator approval contract](https://github.com/codevilot/hard/blob/v0.2.3/docs/runtime-0.2.md)
+
+Validated using simulated ROS endpoints. Physical hardware, operator authentication and persistent interlocks remain deployment responsibilities.
+
 ## 0.2.0
 
 - Resolve URDF chains, prefix groups and explicit SDK channel maps on a development machine. The default runtime stays XML-free.

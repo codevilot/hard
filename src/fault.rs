@@ -15,6 +15,8 @@ pub struct FaultRule {
     pub cancel: bool,
     pub inhibit_motion: bool,
     pub manual: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Clone, Copy)]
@@ -144,6 +146,7 @@ impl FaultRule {
             return Err("critical fault requires cancellation and manual recovery");
         }
         Ok(Self {
+            recovery: Vec::new(),
             predicate,
             name: name.into(),
             signal,
@@ -178,6 +181,9 @@ impl FaultRule {
             return Err("specify recovery manual on reconciled fault");
         }
         Ok(())
+    }
+    pub fn needs_approval(&self) -> bool {
+        self.recovery.iter().any(|r| r == "operator_approval")
     }
     pub fn matches(&self, s: &Feedback) -> bool {
         match self.signal {
