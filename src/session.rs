@@ -149,6 +149,11 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
         Source::Native { library } | Source::Channel { library, .. } => Some(library.as_str()),
         _ => return Err("unsupported session source".into()),
     };
+    if device.trajectory().is_some() && device.controller_joints.is_empty() {
+        return Err(
+            "declare controller joints for a partial controller before starting a session".into(),
+        );
+    }
     let target = crate::ros::provider_path(path, library)?;
     if target.is_symlink() || !target.is_file() {
         return Err("expected regular backend file".into());

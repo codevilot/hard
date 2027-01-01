@@ -116,6 +116,8 @@ fn motor_id(text: &str) -> Option<u8> {
 #[derive(Debug, Serialize)]
 pub struct Device {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub controller_joints: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub faults: Vec<FaultRule>,
     hard: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,6 +200,8 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     let mut source = None;
     let mut channels = std::collections::BTreeMap::new();
     let mut joints = Vec::<String>::new();
+    let mut expected = Vec::new();
+    let mut controller_joints = Vec::new();
     let mut version = None;
     let mut requires = None;
     let mut oneshot = false;
@@ -786,6 +790,25 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                     "invalid observe source or arguments for this HARD version",
                 ));
             }
+            [kind @ ("expect" | "controller"), "joints", prefix, span] if identifier(prefix) => {
+                let (a, b) = span
+                    .split_once("..")
+                    .and_then(|(l, r)| Some((index(l)?, index(r)?)))
+                    .filter(|(a, b)| a <= b)
+                    .ok_or_else(|| error("invalid joint contract range"))?;
+                let list = if *kind == "expect" {
+                    &mut expected
+                } else {
+                    &mut controller_joints
+                };
+                for i in a..=b {
+                    let name = format!("{prefix}{i}");
+                    if list.len() >= LIMIT || list.contains(&name) {
+                        return Err(error("duplicate or excessive joint contract"));
+                    }
+                    list.push(name);
+                }
+            }
             ["joint", key] if joint_name(key) => add(key.to_string())?,
             ["joints", prefix, span] if identifier(prefix) => {
                 let bounds = span
@@ -831,7 +854,31 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
         plan.validate(source.as_ref().unwrap(), stale_ms)
             .map_err(eof)?;
     }
+    if !expected.is_empty() && joints != expected {
+        return Err(eof("joint names or order differ from expected model"));
+    }
+    if let Some((_, axes)) = &controller {
+        if controller_joints.is_empty() && joints.len() == usize::from(*axes) {
+            controller_joints = joints.clone()
+        }
+        if controller_joints.len() != usize::from(*axes)
+            || controller_joints.iter().any(|j| !joints.contains(j))
+            || motion
+                .as_ref()
+                .is_none_or(|m| !controller_joints.contains(&m.joint))
+        {
+            // Older profiles can observe more than one controller. Never infer a subset.
+            if !controller_joints.is_empty() || !expected.is_empty() {
+                return Err(eof(
+                    "controller joint contract must match axes and include motion target",
+                ));
+            }
+        }
+    } else if !controller_joints.is_empty() {
+        return Err(eof("controller joints require supervised trajectory"));
+    }
     let result = Device {
+        controller_joints,
         faults,
         channels,
         requires,

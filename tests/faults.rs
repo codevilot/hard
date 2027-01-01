@@ -39,3 +39,16 @@ fn fault_rules_bind_to_the_supervised_session() {
         assert!(parse(&bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn contract_rejects_unexpected_non_target_joint() {
+    let s = SPEC.replace(
+        "joints axis 1..2",
+        "joint axis1\njoint axis2\nexpect joints axis 1..2\ncontroller joints axis 1..2",
+    );
+    assert_eq!(parse(&s).unwrap().controller_joints, ["axis1", "axis2"]);
+    assert!(parse(&s.replace("joint axis1", "joint replacement")).is_err());
+    assert!(
+        parse(&s.replace("controller joints axis 1..2", "controller joints axis 2..3")).is_err()
+    );
+}

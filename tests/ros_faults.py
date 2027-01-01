@@ -96,6 +96,9 @@ action = ActionServer(
 )
 
 
+mismatch = False
+
+
 def publish():
     stamp = node.get_clock().now().to_msg()
     m = DynamixelState()
@@ -108,6 +111,8 @@ def publish():
         s = JointTrajectoryControllerState()
         s.header.stamp = stamp
         s.joint_names = list(angles)
+        if mismatch:
+            s.joint_names[0] = "unexpected_axis"
         s.feedback.positions = list(angles.values())
         s.reference.positions = list(angles.values())
         s.feedback.velocities = [0.0] * len(angles)
@@ -183,6 +188,13 @@ try:
     for target in (step, 0.0):
         assert request(f"move {joint} {target} 2000")["motion"] == "COMPLETED"
     assert goals == [step, 0.0]
+    mismatch = True
+    assert request()["signal_id"] == 6
+    mismatch = False
+    spin(0.25)
+    assert reset()["state"] == "DISCONNECTED"
+    assert request("connect")["state"] == "CONNECTED"
+    assert request("arm")["state"] == "READY"
     torque = False
     assert request()["signal_id"] == 1
     assert request("reset")["request_error"] == "FAULT_STILL_ACTIVE"

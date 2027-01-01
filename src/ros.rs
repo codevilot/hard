@@ -17,6 +17,8 @@ struct Config {
     upper: f64,
     step: f64,
     speed: f64,
+    members: *const *const c_char,
+    member_count: u32,
 }
 
 pub fn configure(lib: &libloading::Library, device: &Device, topic: &str) -> Result<(), String> {
@@ -29,7 +31,15 @@ pub fn configure(lib: &libloading::Library, device: &Device, topic: &str) -> Res
     let action = text(trajectory.map_or("", |t| &t.action))?;
     let joint = text(motion.map_or("", |m| &m.joint))?;
     let ids = trajectory.map_or(&[][..], |t| t.motors.as_slice());
+    let names = device
+        .controller_joints
+        .iter()
+        .map(|s| text(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let members = names.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
     let config = Config {
+        members: members.as_ptr(),
+        member_count: members.len() as u32,
         topic: topic.as_ptr(),
         controller: controller.as_ptr(),
         bus: bus.as_ptr(),
@@ -47,7 +57,7 @@ pub fn configure(lib: &libloading::Library, device: &Device, topic: &str) -> Res
     // SAFETY: trusted backend copies the borrowed fields before returning.
     let status = unsafe {
         let configure = lib
-            .get::<unsafe extern "C" fn(*const Config) -> i32>(b"hard_ros_configure_v1")
+            .get::<unsafe extern "C" fn(*const Config) -> i32>(b"hard_ros_configure_v2")
             .map_err(|e| e.to_string())?;
         configure(&config)
     };

@@ -26,7 +26,7 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
         }
         Source::Native { library } => Some(library.as_str()),
         Source::Ros { .. } => {
-            required.push("hard_ros_configure_v1");
+            required.push("hard_ros_configure_v2");
             None
         }
     };

@@ -24,14 +24,17 @@ struct Config {
     uint32_t count, axes;
     uint8_t optional[2];
     double lower, upper, step, speed;
+    const char *const *members;
+    uint32_t member_count;
 };
 std::string topic_name, controller, bus, joint, action_path;
 std::set<int32_t> body, with_grippers;
+std::set<std::string> expected_joints;
 uint32_t axes;
 double lower, upper, step, speed;
 }
 
-extern "C" int32_t hard_ros_configure_v1(const Config *c) {
+extern "C" int32_t hard_ros_configure_v2(const Config *c) {
     if (!c || !c->topic || !*c->topic || !topic_name.empty()) return 1;
     try {
         topic_name = c->topic;
@@ -41,6 +44,11 @@ extern "C" int32_t hard_ros_configure_v1(const Config *c) {
         action_path = c->action;
         joint = c->joint;
         axes = c->axes;
+        if (c->member_count) {
+            if (!c->members || c->member_count!=axes) return 2;
+            expected_joints.insert(c->members,c->members+c->member_count);
+            if (expected_joints.size()!=axes || !expected_joints.count(joint)) return 2;
+        }
         body.insert(c->motors, c->motors+c->count);
         with_grippers = body;
         if (c->optional[0]) with_grippers.insert({c->optional[0], c->optional[1]});
@@ -238,10 +246,11 @@ struct Monitor {
                 const auto dt=(node->now()-rclcpp::Time(s.header.stamp)).nanoseconds();
                 state_code=6;
                 position=NAN;
+                const std::set<std::string> reported(s.joint_names.begin(),s.joint_names.end());
                 if (dt<0 || std::chrono::nanoseconds(dt)>age) state_code=3;
                 else if (n==axes && s.feedback.positions.size()==n &&
                     s.reference.positions.size()==n && s.feedback.velocities.size()==n &&
-                    std::set<std::string>(s.joint_names.begin(),s.joint_names.end()).size()==n) {
+                    reported.size()==n && (expected_joints.empty() || expected_joints==reported)) {
                     state_code=0;
                     for (size_t i=0;i<n;++i) {
                         double p=s.feedback.positions[i];

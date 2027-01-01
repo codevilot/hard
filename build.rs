@@ -45,7 +45,7 @@ fn main() {
         );
     }
     for symbol in [
-        "hard_ros_configure_v1",
+        "hard_ros_configure_v2",
         "hard_abi",
         "hard_read_v1",
         "hard_setup_v2",
