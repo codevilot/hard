@@ -24,9 +24,10 @@ Usage:
   hard serve FILE --allow-native [--allow-power] [--execute]
   hard serve FILE --allow-ros
   hard serve FILE --allow-driver
-  hard control FILE start|stop [--execute]
-  hard control FILE move JOINT TARGET_RAD [--execute]
+  hard control FILE start|stop [--instance ID] [--execute]
+  hard control FILE move JOINT TARGET_RAD [--instance ID] [--execute]
   hard driver FILE start|stop --execute
+  hard diff OLD NEW
   hard check FILE
   hard inspect FILE
   hard session FILE --allow-native [--execute] [--allow-power]
@@ -176,6 +177,16 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let child = args.first().is_some_and(|arg| arg == "__worker");
     let args = if child { &args[1..] } else { &args[..] };
+    if let [mode, a, b] = args
+        && mode == "diff"
+    {
+        let read = |p: &std::ffi::OsString| -> Result<Device, String> {
+            let text = bounded(fs::File::open(p).map_err(|e| e.to_string())?, 65536)?;
+            hard::parse(&text).map_err(|e| e.to_string())
+        };
+        println!("{}", hard::review::diff(&read(a)?, &read(b)?));
+        return Ok(());
+    }
     if let [mode, file, rest @ ..] = args
         && mode == "control"
         && !child

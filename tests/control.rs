@@ -51,3 +51,24 @@ fn control_is_offline_by_default() {
         assert!(!run(bad).status.success());
     }
 }
+#[test]
+fn observation_edits_do_not_expand_authority() {
+    let spec = SPEC.replace(
+        "joints axis_ 1..2",
+        "joint axis_1\njoint unrelated\njoint axis_2",
+    );
+    let p = parse(&spec).unwrap();
+    assert_eq!(
+        p.control.as_ref().unwrap().route(p.joints(), "unrelated"),
+        None
+    );
+    assert!(parse(&spec.replace("axis_1 through axis_2", "members axis_2 axis_1")).is_ok());
+    assert!(parse(&spec.replace("axis_1 through axis_2", "members axis_1 axis_1")).is_err());
+    assert!(
+        parse(&spec.replace(
+            "device test_arm",
+            "requires runtime 99.0.0\ndevice test_arm"
+        ))
+        .is_err()
+    );
+}

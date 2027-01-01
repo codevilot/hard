@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 #[derive(Default, Debug, Serialize)]
 pub struct Control {
     pub service: String,
+    pub identity: String,
+    pub scope: String,
     pub start_effect: String,
     pub stop_effect: String,
     pub supervisor: String,
@@ -19,8 +21,7 @@ pub struct Control {
 #[derive(Debug, Serialize)]
 pub struct Route {
     pub action: String,
-    first: String,
-    last: String,
+    pub members: Vec<String>,
 }
 fn positive(text: &str) -> Result<f64, &'static str> {
     text.parse::<f64>()
@@ -31,6 +32,29 @@ fn positive(text: &str) -> Result<f64, &'static str> {
 impl Control {
     pub(crate) fn add(&mut self, t: &[&str]) -> Result<(), &'static str> {
         match t {
+            ["identity", model, "scope", scope]
+                if self.identity.is_empty()
+                    && crate::identifier(model)
+                    && crate::identifier(scope) =>
+            {
+                self.identity = model.to_string();
+                self.scope = scope.to_string();
+            }
+            [
+                "action",
+                "control_msgs/FollowJointTrajectory",
+                path,
+                "members",
+                names @ ..,
+            ] if ros_name(path)
+                && path.ends_with("/follow_joint_trajectory")
+                && !names.is_empty() =>
+            {
+                self.routes.push(Route {
+                    action: path.to_string(),
+                    members: names.iter().map(|s| s.to_string()).collect(),
+                });
+            }
             ["service", "std_srvs/SetBool", path] if self.service.is_empty() && ros_name(path) => {
                 self.service = path.to_string()
             }
@@ -59,10 +83,25 @@ impl Control {
                 "through",
                 last,
             ] if ros_name(path) && path.ends_with("/follow_joint_trajectory") => {
+                // Legacy ranges expand by name, never by editable observation order.
+                let prefix = first.trim_end_matches(|c: char| c.is_ascii_digit());
+                let a = first[prefix.len()..]
+                    .parse::<u32>()
+                    .map_err(|_| "use explicit action members")?;
+                let b = last
+                    .strip_prefix(prefix)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or("use explicit action members")?;
+                if a > b
+                    || b - a >= crate::LIMIT as u32
+                    || format!("{prefix}{a}") != *first
+                    || format!("{prefix}{b}") != *last
+                {
+                    return Err("invalid numeric controller range; use explicit members");
+                }
                 self.routes.push(Route {
                     action: path.to_string(),
-                    first: first.to_string(),
-                    last: last.to_string(),
+                    members: (a..=b).map(|n| format!("{prefix}{n}")).collect(),
                 });
             }
             ["single_joint", ms, "max_step", delta, "tolerance", tol] if self.duration_ms == 0 => {
@@ -116,20 +155,24 @@ impl Control {
                 .ok_or("unknown control joint")
         };
         for r in &self.routes {
-            let (a, b) = (index(&r.first)?, index(&r.last)?);
-            if a > b || !(a..=b).all(|i| assigned.insert(i)) || !paths.insert(&r.action) {
+            for member in &r.members {
+                if !assigned.insert(index(member)?) {
+                    return Err("duplicate action member");
+                }
+            }
+            if !paths.insert(&r.action) {
                 return Err("overlapping or reversed controller range");
             }
         }
         Ok(())
     }
     pub fn route<'a>(&'a self, joints: &[String], joint: &str) -> Option<&'a str> {
-        let index = |key: &str| joints.iter().position(|v| v == key);
-        let i = index(joint)?;
-        self.routes.iter().find_map(|r| {
-            (index(&r.first)?..=index(&r.last)?)
-                .contains(&i)
-                .then_some(r.action.as_str())
-        })
+        if !joints.iter().any(|n| n == joint) {
+            return None;
+        }
+        self.routes
+            .iter()
+            .find(|r| r.members.iter().any(|n| n == joint))
+            .map(|r| r.action.as_str())
     }
 }

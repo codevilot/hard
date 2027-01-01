@@ -83,6 +83,8 @@ def exercise(path, directory, failures):
         if scenario == "missing":
             return
         values = {"device": cmd["device"], "operation": cmd["operation"]}
+        if cmd["identity"]:
+            values.update(identity=cmd["identity"],scope=cmd["scope"],instance="wrong" if scenario=="wrong" else "fixture")
         if "joint" in cmd:
             values.update(joint=cmd["joint"], target_rad=str(cmd["target_rad"]), lower="-1", upper="-0.1" if scenario=="outside" else "1")
         msg = "DENIED" if scenario == "deny" or (scenario == "revoke" and len(goals) > prior) else "GRANTED"
@@ -107,7 +109,7 @@ def exercise(path, directory, failures):
         scenario, prior = case, len(goals)
         args = [cli, "control", file, *op]
         assert json.loads(subprocess.check_output(args))["executed"] is False
-        child = subprocess.Popen([*args, "--execute"], text=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+        child = subprocess.Popen([*args, "--instance", "fixture", "--execute"], text=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
             assert select.select([child.stderr], [], [], 8)[0], "no session"
             while True:
@@ -129,7 +131,7 @@ def exercise(path, directory, failures):
     try:
         assert run("normal", "start")["outcome"] == "DRIVER_ACCEPTED"
         for route in spec["routes"]:
-            joint = route["first"]
+            joint = route["members"][0]
             assert run("normal", "move", joint, "0.005")["outcome"] == "TARGET_OBSERVED"
             assert goals[-1] == joint
         assert run("normal", "stop")["outcome"] == "DRIVER_ACCEPTED"
@@ -137,6 +139,8 @@ def exercise(path, directory, failures):
         if failures:
             for case in ["deny", "stale", "missing"]:
                 assert not run(case, "start")["sent"]
+            if spec["identity"]:
+                assert run("wrong","start")["error"]=="DEVICE_MISMATCH"
             assert calls == [True, False]
             assert run("reject", "start")["error"].startswith("DRIVER_REJECTED")
             assert not run("limit", "move", joint, "0.05")["sent"]

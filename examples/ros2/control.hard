@@ -3,6 +3,7 @@ device test_arm {
     subscribe sensor_msgs/JointState /bench/positions
     joints axis_ 1..2
     control ros2 {
+        identity bench_arm scope test_arm
         service std_srvs/SetBool /bench/enable
         start launch_driver
         stop stop_driver

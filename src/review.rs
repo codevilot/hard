@@ -1,0 +1,35 @@
+//! Offline comparisons never open a device.
+use crate::Device;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+fn targets(d: &Device) -> BTreeSet<(&str, &str)> {
+    let mut result = BTreeSet::new();
+    if let Some(c) = &d.control {
+        for r in &c.routes {
+            for j in &r.members {
+                result.insert((r.action.as_str(), j.as_str()));
+            }
+        }
+    }
+    result
+}
+
+pub fn diff(before: &Device, after: &Device) -> Value {
+    let a = json!(before);
+    let b = json!(after);
+    let keys: BTreeSet<_> = a
+        .as_object()
+        .unwrap()
+        .keys()
+        .chain(b.as_object().unwrap().keys())
+        .collect();
+    let changes: Vec<_> = keys
+        .into_iter()
+        .filter(|k| a[*k] != b[*k])
+        .map(|k| json!({"field":k,"before":a[k],"after":b[k]}))
+        .collect();
+    let old = targets(before);
+    let new = targets(after);
+    json!({"changes":changes,"added_action_targets":new.difference(&old).collect::<Vec<_>>(),"removed_action_targets":old.difference(&new).collect::<Vec<_>>()})
+}

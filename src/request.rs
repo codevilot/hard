@@ -18,6 +18,21 @@ pub fn run(device: &Device, args: &[OsString]) -> Result<(), String> {
     } else {
         &args[..]
     };
+    let (args, instance) = match args {
+        [op @ .., "--instance", id]
+            if !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c)) =>
+        {
+            (op, Some(*id))
+        }
+        _ => (args, None),
+    };
+    if execute && !spec.identity.is_empty() && instance.is_none() {
+        return Err("expected --instance DEVICE_ID before --execute".into());
+    }
     let mut request = match args {
         [op @ ("start" | "stop")] => {
             json!({"operation":op,"endpoint":spec.service,"effect":if *op=="start"{&spec.start_effect}else{&spec.stop_effect}})
@@ -41,6 +56,9 @@ pub fn run(device: &Device, args: &[OsString]) -> Result<(), String> {
             );
         }
     };
+    request["identity"] = json!(spec.identity);
+    request["scope"] = json!(spec.scope);
+    request["instance"] = json!(instance);
     request["device"] = json!(device.name());
     request["supervisor"] = json!(&spec.supervisor);
     if !execute {

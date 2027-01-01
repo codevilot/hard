@@ -66,6 +66,9 @@ class Request:
                 or fields.get("device") != self.plan["device"] or fields.get("operation") != self.op):
             self.fault = "CONTROL_NOT_OWNED"
             return
+        if self.cmd["identity"] and any(fields.get(key) != self.cmd[key] for key in ("identity","scope","instance")):
+            self.fault = "DEVICE_MISMATCH"
+            return
         if self.motion:
             try:
                 low, high, target = (float(fields[k]) for k in ("lower", "upper", "target_rad"))

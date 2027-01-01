@@ -9,6 +9,7 @@ mod control;
 pub use control::Control;
 mod flow;
 mod lifecycle;
+pub mod review;
 mod server;
 mod telemetry;
 pub use lifecycle::Lifecycle;
@@ -109,6 +110,8 @@ fn motor_id(text: &str) -> Option<u8> {
 #[derive(Debug, Serialize)]
 pub struct Device {
     hard: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires: Option<String>,
     device: String,
     source: Source,
     joints: Vec<String>,
@@ -185,6 +188,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     let mut source = None;
     let mut joints = Vec::<String>::new();
     let mut version = None;
+    let mut requires = None;
     let mut oneshot = false;
     let mut motion: Option<Motion> = None;
     let mut controller = None;
@@ -232,6 +236,30 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                 ["hard", "0.0.1"] => "0.0.1",
                 _ => return Err(error("expected hard 0.0.1")),
             });
+            continue;
+        }
+        if device.is_none()
+            && let ["requires", "runtime", minimum] = tokens.as_slice()
+        {
+            let semver = |s: &str| -> Option<[u32; 3]> {
+                let mut parts = s.split('.');
+                let mut v = [0; 3];
+                for n in &mut v {
+                    let raw = parts.next()?;
+                    *n = raw.parse().ok()?;
+                    if raw != n.to_string() {
+                        return None;
+                    }
+                }
+                parts.next().is_none().then_some(v)
+            };
+            if requires.is_some()
+                || semver(minimum).ok_or_else(|| error("expected major.minor.patch"))?
+                    > semver(env!("CARGO_PKG_VERSION")).unwrap()
+            {
+                return Err(error("duplicate requirement or runtime too old"));
+            }
+            requires = Some(minimum.to_string());
             continue;
         }
         if device.is_none() {
@@ -711,6 +739,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
             .map_err(eof)?;
     }
     let result = Device {
+        requires,
         control,
         server,
         lifecycle,
