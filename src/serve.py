@@ -90,6 +90,9 @@ class Server(Node):
         self.frame = {"state": "WAITING"}
         self.latest = None
         self.uncertain = False
+        self.flow = plan["lifecycle"]["flow"]
+        self.start_inhibited = False
+        self.driver_gate = threading.Lock()
         self.last_error = None
         self.outputs = {}
         self.move_lock = threading.Lock()
@@ -105,7 +108,7 @@ class Server(Node):
             self.create_subscription(JointState, plan["source"]["topic"],
                                      self.receive, qos_profile_sensor_data)
             self.create_subscription(String, plan["fault_topic"],
-                                     lambda msg: self.error({"source": "driver", "raw": msg.data}), 10)
+                                     self.driver_error, 10)
         else:
             self.session = Session(exe, path, "move" in ep, self.notify)
             try:
@@ -128,6 +131,12 @@ class Server(Node):
             self.action = ActionServer(self, FollowJointTrajectory, ep["move"],
                                        self.execute, goal_callback=self.goal,
                                        cancel_callback=self.cancel, callback_group=self.group)
+
+    def driver_error(self, msg):
+        if self.flow["inhibit_start"]:
+            with self.driver_gate:
+                self.start_inhibited = True
+        self.error({"source": "driver", "raw": msg.data})
 
     def error(self, detail):
         self.last_error = detail
@@ -209,7 +218,7 @@ class Server(Node):
     def status(self):
         return json.dumps(dict(self.frame, busy=self.busy.locked(),
                                sample_available=self.sample() is not None,
-                               last_error=self.last_error))
+                               start_inhibited=self.start_inhibited, last_error=self.last_error))
 
     def publish(self, key):
         msg = String(data=self.status()) if key == "state" else self.sample()
@@ -217,14 +226,19 @@ class Server(Node):
             self.outputs[key].publish(msg)
 
     def forward(self, start):
-        if not self.upstream.wait_for_service(timeout_sec=1.0):
+        event = "start" if start else "stop"
+        rule = self.flow["requests"].get(event, {"discover_ms": 1000, "reply_ms": 8000})
+        if not self.upstream.wait_for_service(timeout_sec=rule["discover_ms"] / 1000):
             return False, "driver unavailable"
         if self.count_services(self.ep["client"]) != 1 or self.count_services(self.ep["driver"]) != 1:
             return False, "expected unique service endpoints"
         done = threading.Event()
-        future = self.upstream.call_async(SetBool.Request(data=start))
+        with self.driver_gate:
+            if start and self.start_inhibited:
+                return False, "START_INHIBITED"
+            future = self.upstream.call_async(SetBool.Request(data=start))
         future.add_done_callback(lambda _: done.set())
-        if not done.wait(8) or future.cancelled():
+        if not done.wait(rule["reply_ms"] / 1000) or future.cancelled():
             self.upstream.remove_pending_request(future)
             raise RuntimeError("driver acknowledgement unknown")
         reply = future.result()
@@ -248,6 +262,9 @@ class Server(Node):
                 response.message = "BUSY"
                 return response
             try:
+                if self.uncertain:
+                    response.message = "RECONCILIATION_REQUIRED"
+                    return response
                 if key == "driver":
                     response.success, response.message = self.forward(request.data)
                     if not response.success:

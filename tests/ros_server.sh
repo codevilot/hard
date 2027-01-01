@@ -30,3 +30,12 @@ BENCH_DENY=1 "$cli" serve "$tmp/arm.hard" --allow-native --allow-power --execute
 pid=$!
 timeout 20 /usr/bin/python3 "$tmp/fail.py"
 stop_server
+
+ns="forward_$$_$RANDOM"
+sed -e "s|/demo/|/$ns/demo/|g;s|/backend/|/$ns/backend/|g;s|/error|/$ns/error|g;s|/arm/|/$ns/arm/|g;s|8000ms|350ms|g" \
+    examples/ros2/driver.hard >"$tmp/driver.hard"
+sed "s|/demo/|/$ns/demo/|g;s|/backend/|/$ns/backend/|g;s|/error|/$ns/error|g" tests/ros_driver.py >"$tmp/driver.py"
+"$cli" serve "$tmp/driver.hard" --allow-driver 2>"$tmp/server.log" &
+pid=$!
+timeout 20 /usr/bin/python3 "$tmp/driver.py"
+stop_server

@@ -103,3 +103,29 @@ and restart. Service discovery alone provides no exclusivity or authorization.
 Restrict direct access to upstream endpoints. State ACCEPTED records driver
 acknowledgement only. This mode does not start a supervised motion session.
 The existing ROS action client remains available through a separate session.
+
+## Explicit start and stop events
+
+See the [complete forwarding definition](../examples/ros2/driver.hard).
+The public SetBool request selects start for true and stop for false.
+
+```text
+on start {
+    require unique client 1000ms
+    forward client true once
+    await reply 8000ms
+    on unknown lock
+}
+```
+
+Declare both events together. Stop must forward false. Discovery waits
+1–1000 ms for availability and checks uniqueness before dispatch.
+The reply deadline is 1–8000 ms. Old definitions use the maximum waits.
+An uncertain result locks both directions, even if a late reply arrives.
+
+The optional `on driver_error` block inhibits future starts on **any** string
+received on the fault topic and publishes the raw text. Status reports
+`start_inhibited`. A stop remains available unless the request path is
+already locked. This policy does not cancel an in-flight request or stop
+the underlying driver. It is local to the server process. Reconcile actual
+device state before restarting. Use independent safeguards and access control.

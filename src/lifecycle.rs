@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Default, Serialize)]
 pub struct Lifecycle {
+    pub flow: crate::flow::Flow,
     pub hooks: BTreeMap<String, String>,
     pub errors: BTreeMap<i32, String>,
     pub driver: BTreeMap<String, String>,

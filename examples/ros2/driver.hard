@@ -1,0 +1,52 @@
+hard 0.0.1
+
+device bench {
+    driver init s6
+    driver package demo
+    driver daemon daemon.launch.py
+    driver manager libmanager.so
+    driver set_bool /demo/set
+    driver launch robot.launch.py
+    driver plugin libdevice.so
+    driver sdk libsdk.so
+    driver stop SIGTERM
+
+    server ros2 {
+        service std_srvs/SetBool /demo/set driver
+        client std_srvs/SetBool /backend/set driver
+        service std_srvs/Trigger /demo/status status
+        publish std_msgs/String /demo/errors errors
+    }
+
+    on start {
+        require unique client 1000ms
+        forward client true once
+        await reply 8000ms
+        on unknown lock
+    }
+    on stop {
+        require unique client 1000ms
+        forward client false once
+        await reply 8000ms
+        on unknown lock
+    }
+    on driver_error {
+        inhibit start
+        publish errors
+    }
+
+    transport ros2 {
+        subscribe sensor_msgs/JointState /arm/joint_states
+        fault_topic /error
+        supervisor /control/owner
+        action control_msgs/FollowJointTrajectory /arm/controller/follow_joint_trajectory 2
+        monitor dynamixel_interfaces/DynamixelState /arm/motors 1..2 9
+        optional_pair 10 11
+    }
+
+    joints axis 1..2
+    lifecycle supervised 150
+    startup_ms 2500
+    motion axis2 -0.5 0.5 0.005 0.005
+    on fault cancel
+}

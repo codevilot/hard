@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.5
+
+- Read native power transitions as ordered requirements, calls and feedback checks.
+- Set separate discovery and acknowledgement deadlines for driver start and stop.
+- Inhibit new starts on driver errors and require external reconciliation for selected session signals.
+- Exercise delayed replies and verify that ambiguous requests are never replayed.
+
 ## 0.0.4
 
 - Drain server callbacks before closing the ROS context on SIGINT or SIGTERM.

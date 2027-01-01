@@ -5,6 +5,7 @@
 //! assert_eq!(arm.joints(), ["j1", "j2"]);
 //! # Ok::<(), hard::Diagnostic>(())
 //! ```
+mod flow;
 mod lifecycle;
 mod server;
 pub use lifecycle::Lifecycle;
@@ -191,6 +192,8 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     let mut has_transport = false;
     let mut server: Option<Server> = None;
     let mut serving = false;
+    let mut event = None;
+    let mut steps = Vec::new();
     let mut scoped = false;
     let mut closed = false;
     for (row, line) in text.lines().enumerate() {
@@ -224,6 +227,22 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
             }
             continue;
         }
+        if let Some(name) = event {
+            if tokens == ["}"] {
+                lifecycle
+                    .get_or_insert_with(Lifecycle::default)
+                    .compile(name, &steps)
+                    .map_err(error)?;
+                steps.clear();
+                event = None;
+            } else {
+                if steps.len() >= 4 || tokens.contains(&"{") {
+                    return Err(error("invalid event body"));
+                }
+                steps.push(tokens);
+            }
+            continue;
+        }
         if serving {
             if tokens == ["}"] {
                 serving = false;
@@ -238,6 +257,12 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
             }
             server = Some(Server::default());
             serving = true;
+            continue;
+        }
+        if block.is_none()
+            && let ["on", name, "{"] = tokens.as_slice()
+        {
+            event = Some(*name);
             continue;
         }
         // A device may use one scoped transport or legacy flat declarations.
@@ -390,6 +415,30 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                     }
                 }
                 closed = true;
+            }
+            ["every", interval, "poll", "feedback"] => {
+                let ms = interval
+                    .strip_suffix("ms")
+                    .ok_or_else(|| error("expected interval in ms"))?;
+                lifecycle
+                    .get_or_insert_with(Lifecycle::default)
+                    .add(&["poll_ms", ms])
+                    .map_err(error)?;
+            }
+            ["on", "signal", id, "require", "reconciliation"] => {
+                let id = id
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|v| *v > 0)
+                    .ok_or_else(|| error("expected positive signal"))?;
+                let ids = &mut lifecycle
+                    .get_or_insert_with(Lifecycle::default)
+                    .flow
+                    .reconcile;
+                if ids.contains(&id) {
+                    return Err(error("duplicate signal policy"));
+                }
+                ids.push(id);
             }
             ["hook" | "error" | "poll_ms" | "driver", ..] => {
                 lifecycle
@@ -597,6 +646,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
         return Err(eof("missing '}'"));
     }
     if let Some(plan) = &lifecycle {
+        plan.flow.validate(plan, server.as_ref()).map_err(eof)?;
         plan.validate(source.as_ref().unwrap(), stale_ms)
             .map_err(eof)?;
     }

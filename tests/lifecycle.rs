@@ -11,13 +11,8 @@ const CLI: &str = env!("CARGO_BIN_EXE_hard");
 
 #[test]
 fn reject_incomplete_or_ambiguous_bindings() {
-    for bad in [
-        "hook cancel bench_enable",
-        "hook cancel hard_poll_v2",
-        "hook cancel ../bad",
-        "",
-    ] {
-        assert!(hard::parse(&SPEC.replace("hook cancel bench_cancel", bad)).is_err());
+    for bad in ["call bench_enable", "call hard_poll_v2", "call ../bad", ""] {
+        assert!(hard::parse(&SPEC.replace("call bench_cancel", bad)).is_err());
     }
     for bad in [
         "poll_ms 151",
@@ -26,7 +21,7 @@ fn reject_incomplete_or_ambiguous_bindings() {
         "error -7 OTHER",
         "hook power_on enable2",
     ] {
-        assert!(hard::parse(&SPEC.replace("poll_ms 10", bad)).is_err());
+        assert!(hard::parse(&SPEC.replace("every 10ms poll feedback", bad)).is_err());
     }
 }
 
@@ -126,6 +121,13 @@ fn native_lifecycle() {
     assert_eq!(hot[2]["hooks"][0]["operation"], "cancel");
     assert_eq!(hot[2]["faults"][0]["label"], "OVERHEAT");
     assert_eq!(hot[2]["reconciliation_required"], true);
+    let hot = run(
+        &yes,
+        &["BENCH_HOT"],
+        "connect\npower-on\nmove wrist 0.005 2000\nreset\ndisconnect\n",
+    );
+    assert_eq!(hot[2]["reconciliation_required"], true);
+    assert_eq!(hot[3]["request_error"], "MANUAL_RECONCILIATION_REQUIRED");
     let cancel = run(&yes, &[], "connect\npower-on\ncancel\ndisconnect\n");
     assert_eq!(cancel[2]["state"], "CONNECTED");
     let no_move = run(&["--allow-power"], &[], seq);

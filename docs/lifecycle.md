@@ -97,3 +97,30 @@ server, sends one request, and fails on rejection or missing confirmation.
 Discovery cannot establish ownership. Verify device status independently.
 These requests do not start a HARD session, enforce motion limits on other
 clients or prove that the motors changed state.
+
+## Read an event from top to bottom
+
+CLI 0.0.5 accepts event blocks with the 0.0.1 document header. In the
+[simulated device](../examples/lifecycle/arm.hard), the power request reads
+
+```text
+on power_on {
+    require off
+    call bench_enable
+    verify ready
+}
+```
+
+These blocks compile to the five native hooks above. The session enforces
+the checks in its transition table. Omitting or reordering a required step
+fails parsing. A symbol names a trusted export in the declared provider.
+There are no arbitrary expressions, shell commands or automatic retries.
+Legacy hook declarations remain supported once per operation.
+
+`every 10ms poll feedback` sets the same idle wait as `poll_ms 10`.
+An in-flight move still needs provider monitoring.
+`on signal 20 require reconciliation` escalates a supervised fault when
+the primary or any component signal is 20. Declare that code with `error`.
+Even after feedback clears, reset cannot unlock this session. Inspect the
+device externally before starting a new session. Raw hook returns and
+incoming ROS strings are separate from numeric feedback signals.

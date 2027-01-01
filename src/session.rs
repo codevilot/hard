@@ -399,6 +399,15 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
             ["move", ..] if !execute => error = Some("EXECUTION_DISABLED"),
             _ => error = Some("INVALID_TRANSITION"),
         }
+        // Escalate even if a second fault arrives while a recoverable one is latched.
+        if state == "FAULT"
+            && device.lifecycle.as_ref().is_some_and(|p| {
+                p.flow.reconcile.contains(&code)
+                    || faults.iter().any(|f| p.flow.reconcile.contains(&f.signal))
+            })
+        {
+            locked = true;
+        }
         if state == "FAULT" && !previously_faulted {
             if linked && (execute || power) && !calls.iter().any(|v| v["operation"] == "cancel") {
                 let (ok, detail) = hooks.as_ref().unwrap().invoke("cancel");

@@ -4,11 +4,26 @@ device bench {
     observe native.v1 bench.so
     joint wrist
 
-    hook connect bench_open
-    hook power_on bench_enable
-    hook power_off bench_disable
-    hook cancel bench_cancel
-    hook disconnect bench_close
+    on connect {
+        call bench_open
+        verify connected
+    }
+    on power_on {
+        require off
+        call bench_enable
+        verify ready
+    }
+    on power_off {
+        require ready
+        call bench_disable
+        verify off
+    }
+    on cancel {
+        call bench_cancel
+    }
+    on disconnect {
+        call bench_close
+    }
 
     server ros2 {
         service std_srvs/SetBool /bench/power power
@@ -23,9 +38,10 @@ device bench {
 
     lifecycle supervised 150
     startup_ms 2500
-    poll_ms 10
+    every 10ms poll feedback
     motion wrist -1 1 0.01 0.01
     on fault cancel
     error -7 SUPPLY_DENIED
     error 20 OVERHEAT
+    on signal 20 require reconciliation
 }

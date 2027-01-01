@@ -74,3 +74,27 @@ fn validates_driver_routing() {
         assert!(parse(&bad).is_err());
     }
 }
+
+#[test]
+fn event_order_and_policy_are_checked_before_loading() {
+    let driver = include_str!("../examples/ros2/driver.hard");
+    let plan = parse(driver).unwrap().lifecycle.unwrap();
+    assert!(plan.flow.inhibit_start);
+    assert_eq!(plan.flow.requests["start"].reply_ms, 8000);
+    for bad in [
+        BENCH.replace("verify ready", "verify off"),
+        BENCH.replace("require off", ""),
+        BENCH.replace("call bench_enable", "call evil;"),
+        BENCH.replace("on signal 20", "on signal 999"),
+        BENCH.replace("on connect {", "hook connect other\non connect {"),
+        driver.replace("true once", "false once"),
+        driver.replace("8000ms", "8001ms"),
+        driver.replace("1000ms", "0ms"),
+        driver.replace("on unknown lock", ""),
+        driver.replace("on stop", "on start"),
+        driver.replace("inhibit start", "inhibit stop"),
+        driver.replace("publish std_msgs/String /demo/errors errors", ""),
+    ] {
+        assert!(parse(&bad).is_err(), "{bad}");
+    }
+}
