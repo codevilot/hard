@@ -3,7 +3,7 @@ use crate::{Device, Server, Source, identifier, ros_name};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, PartialEq)]
 pub struct Telemetry {
     pub freshness_ms: Option<u32>,
     pub sample_hz: Option<u32>,
@@ -17,7 +17,7 @@ pub struct Telemetry {
     pub labels: BTreeMap<String, i32>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, PartialEq)]
 pub struct Field {
     kind: String,
     source: String,
@@ -25,7 +25,7 @@ pub struct Field {
     offset: f64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, PartialEq)]
 pub struct Rule {
     field: String,
     op: String,

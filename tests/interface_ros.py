@@ -30,20 +30,51 @@ rclpy.init()
 def exercise(tmp, name):
     ns = "/test_" + uuid.uuid4().hex
     path = tmp / (name + ".hard")
-    path.write_text((root / (name + ".hard")).read_text().replace("/bench/", ns + "/"))
+    spec = Path("examples/cpp/arm.hard") if name == "cpp" else root / (name + ".hard")
+    path.write_text(spec.read_text().replace("/bench/", ns + "/"))
     native = name != "relay"
     args = ["--allow-driver"]
     if native:
         args = ["--allow-native", "--allow-power"]
-        src = (
-            root / "handle.c"
-            if name == "handle"
-            else Path("examples/telemetry/switch.c")
-        )
-        subprocess.run(
-            ["cc", "-pthread", "-shared", "-fPIC", src, "-o", tmp / (src.stem + ".so")],
-            check=True,
-        )
+        if name == "cpp":
+            adapter = tmp / "adapter.cpp"
+            adapter.write_bytes(subprocess.check_output([cli, "bridge-cpp", path]))
+            flags = ["c++", "-std=c++17", "-shared", "-fPIC", "-Iexamples/cpp"]
+            subprocess.run(
+                [*flags, "examples/cpp/bench.cpp", "-o", tmp / "libbench.so"],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    *flags,
+                    adapter,
+                    "-L",
+                    tmp,
+                    "-lbench",
+                    "-Wl,-rpath,$ORIGIN",
+                    "-o",
+                    tmp / "handle.so",
+                ],
+                check=True,
+            )
+        else:
+            src = (
+                root / "handle.c"
+                if name == "handle"
+                else Path("examples/telemetry/switch.c")
+            )
+            subprocess.run(
+                [
+                    "cc",
+                    "-pthread",
+                    "-shared",
+                    "-fPIC",
+                    src,
+                    "-o",
+                    tmp / (src.stem + ".so"),
+                ],
+                check=True,
+            )
         result = json.loads(subprocess.check_output([cli, "inspect", path]))
         assert not result["missing"] and len(result["required"]) == 7
     node = rclpy.create_node(ns[1:])
@@ -57,7 +88,7 @@ def exercise(tmp, name):
         res.message = "upstream response"
         return res
 
-    if name == "handle":
+    if name in ("handle", "cpp"):
         read = node.create_publisher(Empty, ns + "/read", 1)
     if not native:
         node.create_service(SetBool, ns + "/upstream", vendor)
@@ -100,7 +131,7 @@ def exercise(tmp, name):
         )
         if native:
             assert toggle(True).success
-            if name == "handle":
+            if name in ("handle", "cpp"):
                 until(
                     lambda: (
                         read.get_subscription_count()
@@ -156,7 +187,7 @@ def exercise(tmp, name):
 
 try:
     with tempfile.TemporaryDirectory() as folder:
-        for fixture in ("relay", "sdk", "handle"):
+        for fixture in ("relay", "sdk", "handle", "cpp"):
             exercise(Path(folder), fixture)
 finally:
     rclpy.shutdown()

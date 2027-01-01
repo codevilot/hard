@@ -1,0 +1,14 @@
+hard 0.0.1
+requires runtime 0.2.6
+
+device dual_axis {
+    observe stdin
+    joint elbow
+    joint wrist
+    server ros2 {
+        action_server control_msgs/FollowJointTrajectory /hard_sim/arm/follow_joint_trajectory simulate
+        # name, initial angle, lower, upper, maximum speed
+        sim_axis elbow 0 -1.5 1.5 1
+        sim_axis wrist 0 -2 2 2
+    }
+}

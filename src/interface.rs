@@ -19,6 +19,8 @@ pub struct Interface {
 }
 #[derive(Debug, Serialize)]
 pub struct Library {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub cpp: BTreeMap<String, String>,
     pub callback_ms: Option<u32>,
     pub handle: bool,
     pub alias: String,
@@ -195,10 +197,27 @@ impl Interface {
         let handle = b
             .iter()
             .any(|row| matches!(*row, ["bind", "connect", _, "c.open"]));
+        let mut cpp = BTreeMap::new();
         let mut callback_ms = None;
         let mut bindings = BTreeMap::new();
         let mut result = Vec::new();
         for row in b {
+            if let ["cpp", role, value] = *row {
+                let valid = match *role {
+                    "header" => value
+                        .strip_suffix(".hpp")
+                        .or_else(|| value.strip_suffix(".h"))
+                        .is_some_and(identifier),
+                    "class" => value.split("::").all(identifier),
+                    "position" | "mode" | "age_ms" => value.split('.').all(identifier),
+                    "power_on" | "power_off" | "cancel" | "read" => identifier(value),
+                    _ => false,
+                };
+                if !handle || !valid || cpp.insert(role.to_string(), value.to_string()).is_some() {
+                    return Err("invalid or duplicate C++ mapping");
+                }
+                continue;
+            }
             let ["bind", role, symbol, sig @ ..] = *row else {
                 return Err("expected bind operation symbol ABI");
             };
@@ -255,7 +274,18 @@ impl Interface {
         if bindings.len() != 7 {
             return Err("library requires position, feedback and five lifecycle hooks");
         }
+        if !cpp.is_empty()
+            && (cpp.len() != 9
+                || callback_ms.is_some()
+                || cpp["power_on"] == cpp["power_off"]
+                || cpp["power_on"] == cpp["cancel"])
+        {
+            return Err(
+                "expected distinct C++ start and stop methods and complete synchronous mapping",
+            );
+        }
         self.library = Some(Library {
+            cpp,
             callback_ms,
             handle,
             alias: alias.into(),

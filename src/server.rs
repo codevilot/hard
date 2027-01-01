@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 pub struct Server {
     pub telemetry: crate::telemetry::Telemetry,
     pub endpoints: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub simulation: BTreeMap<String, [f64; 4]>,
     pub rates: BTreeMap<String, u32>,
 }
 
@@ -52,6 +54,31 @@ impl Server {
                 path,
                 "move",
             ] => ("move", *path, None),
+            [
+                "action_server",
+                "control_msgs/FollowJointTrajectory",
+                path,
+                "simulate",
+            ] if path.starts_with("/hard_sim/") => ("simulate", *path, None),
+            ["sim_axis", name, initial, lower, upper, speed] => {
+                let mut bounds = [0.; 4];
+                for (out, s) in bounds.iter_mut().zip([initial, lower, upper, speed]) {
+                    *out = s
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite())
+                        .ok_or("expected finite axis limits")?;
+                }
+                let [start, lo, hi, max] = bounds;
+                if lo >= hi
+                    || !(lo..=hi).contains(&start)
+                    || max <= 0.
+                    || self.simulation.insert(name.to_string(), bounds).is_some()
+                {
+                    return Err("invalid or duplicate simulated axis");
+                }
+                return Ok(());
+            }
             _ => return self.telemetry.add(fields),
         };
         if !ros_name(path)
@@ -75,6 +102,25 @@ impl Server {
     pub(crate) fn validate(&self, d: &Device) -> Result<(), &'static str> {
         let ep = &self.endpoints;
         let has = |name: &str| ep.contains_key(name);
+        if has("simulate") || !self.simulation.is_empty() {
+            if !has("simulate")
+                || ep.len() != 1
+                || !matches!(d.source(), Source::Stdin)
+                || d.lifecycle.is_some()
+                || d.control.is_some()
+                || d.motion().is_some()
+                || !d.channels.is_empty()
+                || self.simulation.len() != d.joints().len()
+                || self.simulation.is_empty()
+                || d.joints().iter().any(|j| !self.simulation.contains_key(j))
+                || self.telemetry != crate::telemetry::Telemetry::default()
+            {
+                return Err(
+                    "simulation requires isolated stdin, exact axis limits and only a simulated action",
+                );
+            }
+            return Ok(());
+        }
         self.telemetry.validate(d, self)?;
         if d.lifecycle.is_none() {
             if ep.keys().any(|k| {

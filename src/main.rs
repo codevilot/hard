@@ -1,3 +1,4 @@
+mod cpp;
 mod draft;
 mod driver;
 mod guard;
@@ -25,6 +26,8 @@ const HELP: &str = "HARD — Hardware Abstraction Runtime Definition
 
 Usage:
   hard serve FILE --allow-native [--allow-power] [--execute]
+  hard bridge-cpp FILE
+  hard serve FILE --simulate
   hard serve FILE --allow-ros
   hard serve FILE --allow-driver
   hard control FILE start|stop [--instance ID] [--execute]
@@ -193,6 +196,14 @@ fn run() -> Result<(), String> {
         print!("{}", draft::generate(&data)?);
         return Ok(());
     }
+    if let [mode, file] = args.as_slice()
+        && mode == "bridge-cpp"
+    {
+        let text = bounded(fs::File::open(file).map_err(|e| e.to_string())?, 65536)?;
+        let device = hard::parse(&text).map_err(|e| e.to_string())?;
+        print!("{}", cpp::generate(&device)?);
+        return Ok(());
+    }
     let child = args.first().is_some_and(|arg| arg == "__worker");
     let args = if child { &args[1..] } else { &args[..] };
     if let [mode, a, b] = args
@@ -261,7 +272,10 @@ fn run() -> Result<(), String> {
         let device = hard::parse(&text).map_err(|e| e.to_string())?;
         let server = device.server.as_ref().ok_or("missing server ros2 block")?;
         let native = server.endpoints.contains_key("power");
-        let expected: &[&str] = if server.endpoints.contains_key("move") {
+        let simulated = server.endpoints.contains_key("simulate");
+        let expected: &[&str] = if simulated {
+            &["--simulate"]
+        } else if server.endpoints.contains_key("move") {
             &["--allow-native", "--allow-power", "--execute"]
         } else if native {
             &["--allow-native", "--allow-power"]
@@ -279,11 +293,11 @@ fn run() -> Result<(), String> {
         }
         let mut cmd = std::process::Command::new("/usr/bin/python3");
         cmd.arg("-c")
-            .arg(concat!(
-                include_str!("telemetry.py"),
-                "\n",
-                include_str!("serve.py")
-            ))
+            .arg(if simulated {
+                include_str!("simulation.py")
+            } else {
+                concat!(include_str!("telemetry.py"), "\n", include_str!("serve.py"))
+            })
             .arg(env::current_exe().map_err(|e| e.to_string())?)
             .arg(path.canonicalize().map_err(|e| e.to_string())?)
             .arg(json!(device).to_string());

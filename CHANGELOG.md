@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.6
+
+- Simulate bounded multi-axis, multi-point FollowJointTrajectory goals with feedback, cancellation and concurrent-goal rejection.
+- Generate a C++17 adapter for a declared SDK class and nested telemetry fields. Compile and test it against a separate in-memory shared library.
+- Test a TCP link outage and reconnection on an internal Docker network.
+- Keep hardware commands outside the simulation path. See [offline integration](https://github.com/codevilot/hard/blob/v0.2.6/docs/offline.md) for supported contracts and limitations.
+
 ## 0.2.5
 
 - Watch accepted starts for fresh joint and optional controller feedback. Reject duplicate starts and latch missing feedback until reconciliation.
