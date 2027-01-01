@@ -1,0 +1,76 @@
+# HARD
+
+[![CI](https://github.com/codevilot/hard/actions/workflows/ci.yml/badge.svg)](https://github.com/codevilot/hard/actions/workflows/ci.yml)
+[Examples](examples/README.md) · [Specification](docs/spec.md) · [Changelog](CHANGELOG.md) · [BSD-3-Clause](LICENSE)
+
+**Hardware Abstraction Runtime Definition** is a declarative language and Rust runtime for reading device state and issuing bounded joint commands. A `.hard` file describes one device, its data source, joint order and optional motion limits.
+
+The `hard-runtime` package provides the `hard` CLI and Rust library. Version 0.0.1 supports recorded data, [TCP and UDP observations](docs/bindings.md#transport-blocks), trusted native providers, [C buffers and ROS 2](docs/bindings.md). See [inspection and provider setup](docs/session-v2.md) and [supervised sessions](docs/session.md) before integrating hardware.
+
+For ROS 2 subscriptions, motor monitoring and trajectory actions, build the [integrated Linux transport](docs/bindings.md#built-in-ros-2-transport) and see the [typed device example](examples/ros2/ros2.hard).
+
+## Read a recorded sample
+
+From the repository root, use a current stable Rust toolchain with Cargo.
+
+```sh
+cargo build --locked
+target/debug/hard check examples/quickstart/arm.hard
+target/debug/hard observe examples/quickstart/arm.hard < examples/quickstart/frame.json
+```
+
+The [definition](examples/quickstart/arm.hard) sets the output order.
+
+```text
+hard 0.0.1
+
+device bench_arm {
+    observe stdin
+    joints axis_ 1..2
+    joint wrist
+}
+```
+
+The [input](examples/quickstart/frame.json) lists the wrist first. HARD matches each angle by name and emits the wrist last.
+
+```json
+{"device":"bench_arm","names":["axis_1","axis_2","wrist"],"positions":[0.25,-0.5,0.125],"unit":"rad"}
+```
+
+## Read the same sample from a shared library
+
+The [native definition](examples/native/native.hard) changes one line to `observe native.v1 libbench.so`. Compile the [synthetic provider](examples/native/bench.c) with a C11 compiler and run it with explicit permission.
+
+```sh
+cc -std=c11 -shared -fPIC -Iinclude examples/native/bench.c -o examples/native/libbench.so
+target/debug/hard observe examples/native/native.hard --allow-native
+```
+
+**Only load libraries you trust.** Native code runs in a supervised child process with your permissions. A vendor SDK outside the supported C buffer signatures needs a provider implementing [hard.h](include/hard.h). Read the [trust model](SECURITY.md) before integrating a device.
+
+## Try a simulated position command
+
+Use the same synthetic library built above. The [motion definition](examples/native/motion.hard) grants one writable joint. This example requests a wrist target of 0.15 radians over 1000 milliseconds.
+
+```sh
+target/debug/hard check examples/native/motion.hard
+target/debug/hard move examples/native/motion.hard wrist 0.15 1000 --allow-native --execute
+```
+
+The bench simulates cubic interpolation in memory, starting at 0.125 radians. It advances virtual time and resets on process exit. Expect positions of `[0.25,-0.5,0.15]`. No hardware driver ships with HARD.
+
+The build commands above target Linux. On macOS, use `cc -std=c11 -dynamiclib -Iinclude examples/native/bench.c -o examples/native/libbench.dylib`. On Windows with MinGW, use `gcc -std=c11 -shared -Iinclude examples/native/bench.c -o examples/native/libbench.dll`. Change the library filename in the example definitions to match.
+
+## Integrate
+
+- Use `hard check FILE` for a JSON description without loading a provider.
+- Embed `hard::parse` in a Rust application to inspect device files. Run `cargo doc --no-deps --open` for the API.
+- Run `hard observe FILE` as a supervised process to collect a sample. Send one JSON object followed by EOF for stdin providers.
+
+The CLI exits after each request. A failed or timed-out motion may already have started. Never retry automatically. See the [motion contract](docs/spec.md#position-commands) before writing an adapter.
+
+[Format and ABI specification](docs/spec.md) · [Development and tests](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+## License
+
+HARD is distributed under the [BSD 3-Clause License](LICENSE). Third-party providers and SDKs retain their own licenses.

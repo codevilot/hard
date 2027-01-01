@@ -1,0 +1,9 @@
+hard 0.0.1
+
+device bench_arm {
+    observe native.v1 libbench.so
+    joints axis_ 1..2
+    joint wrist
+    lifecycle oneshot
+    motion wrist -0.5 0.5 0.05 0.1
+}

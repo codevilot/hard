@@ -1,0 +1,25 @@
+[package]
+name = "hard-runtime"
+version = "0.0.1"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Declarative joint observations and bounded native position commands"
+repository = "https://github.com/codevilot/hard"
+publish = false
+
+[dependencies]
+libloading = "0.8"
+object = { version = "0.37.3", default-features = false, features = ["read_core", "elf", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lib]
+name = "hard"
+
+[[bin]]
+name = "hard"
+path = "src/main.rs"
+
+[features]
+ros2 = []
+network = []

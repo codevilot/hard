@@ -1,0 +1,18 @@
+hard 0.0.1
+
+device bench {
+    transport ros2 {
+        subscribe sensor_msgs/JointState /arm/joint_states
+        fault_topic /error
+        supervisor /control/owner
+        action control_msgs/FollowJointTrajectory /arm/controller/follow_joint_trajectory 2
+        monitor dynamixel_interfaces/DynamixelState /arm/motors 1..2 9
+        optional_pair 10 11
+    }
+
+    joints axis 1..2
+    lifecycle supervised 150
+    startup_ms 2500
+    motion axis2 -0.5 0.5 0.005 0.005
+    on fault cancel
+}

@@ -1,0 +1,287 @@
+mod guard;
+mod inspect;
+#[cfg(feature = "network")]
+mod network;
+mod ros;
+mod session;
+mod worker;
+use hard::{Device, Source};
+use serde_json::json;
+use std::{
+    env,
+    ffi::CString,
+    fs,
+    io::{self, Read},
+    path::Path,
+    process::ExitCode,
+};
+
+const HELP: &str = "HARD — Hardware Abstraction Runtime Definition
+
+Usage:
+  hard check FILE
+  hard inspect FILE
+  hard session FILE --allow-native [--execute]
+  hard observe FILE
+  hard observe FILE --allow-network
+  hard observe FILE --allow-native
+  hard move FILE JOINT TARGET_RAD DURATION_MS --allow-native --execute
+  hard --version
+
+check parses only. observe reads one JSON frame from stdin or loads a trusted
+native library with explicit consent. Native code runs with your privileges.";
+
+fn bounded(reader: impl Read, limit: u64) -> Result<String, String> {
+    let mut text = String::new();
+    reader
+        .take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > limit {
+        return Err(format!("input exceeds {limit} bytes"));
+    }
+    Ok(text)
+}
+
+struct Request {
+    joint: String,
+    target: f64,
+    ms: u32,
+}
+
+fn native(device: &Device, path: &Path, request: Option<Request>) -> Result<Vec<f64>, String> {
+    type Version = unsafe extern "C" fn() -> u32;
+    type Sample = unsafe extern "C" fn(*const *const std::ffi::c_char, u32, *mut f64) -> i32;
+    let names = device
+        .joints()
+        .iter()
+        .map(|k| CString::new(k.as_str()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let keys: Vec<_> = names.iter().map(|k| k.as_ptr()).collect();
+    let mut angles = vec![f64::NAN; keys.len()];
+    // SAFETY: --allow-native is an explicit trust decision for include/hard.h.
+    // Names, pointers, buffer and library stay live across the synchronous read.
+    // The parser limits count to 256. Symbol lookup cannot validate signatures.
+    unsafe {
+        let library = ros::open(device, path)?;
+        if let Source::Buffer { symbol, .. } | Source::FloatBuffer { symbol, .. } = device.source()
+        {
+            let status = if matches!(device.source(), Source::FloatBuffer { .. }) {
+                type F32 = unsafe extern "C" fn(*mut f32, u32) -> i32;
+                let read = library
+                    .get::<F32>(symbol.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                let mut values = vec![f32::NAN; angles.len()];
+                let status = read(values.as_mut_ptr(), values.len() as u32);
+                angles = values.into_iter().map(f64::from).collect();
+                status
+            } else {
+                type F64 = unsafe extern "C" fn(*mut f64, u32) -> i32;
+                let read = library
+                    .get::<F64>(symbol.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                read(angles.as_mut_ptr(), angles.len() as u32)
+            };
+            if let Some(order) = &device.order {
+                angles = order.iter().map(|&i| angles[i]).collect();
+            }
+            if device.buffer_unit.as_deref() == Some("deg") {
+                for angle in &mut angles {
+                    *angle = angle.to_radians()
+                }
+            }
+            if status != 0 {
+                return Err(format!("buffer read failed ({status})"));
+            }
+            if angles.iter().any(|v| !v.is_finite()) {
+                return Err("missing or non-finite position".into());
+            }
+            return Ok(angles);
+        }
+        let abi = library
+            .get::<Version>(b"hard_abi")
+            .map_err(|e| e.to_string())?;
+        if abi() != 1 {
+            return Err("unsupported native ABI (expected 1)".into());
+        }
+        if let Source::Ros { topic } = device.source() {
+            ros::configure(&library, device, topic)?;
+        }
+        let read = library
+            .get::<Sample>(b"hard_read_v1")
+            .map_err(|e| format!("hard_read_v1: {e}"))?;
+        let sample = |angles: &mut [f64]| -> Result<(), String> {
+            angles.fill(f64::NAN);
+            let status = read(keys.as_ptr(), keys.len() as u32, angles.as_mut_ptr());
+            if status != 0 {
+                return Err(format!("native read failed with status {status}"));
+            }
+            if angles.iter().any(|v| !v.is_finite()) {
+                return Err("missing or non-finite native position".into());
+            }
+            Ok(())
+        };
+        sample(&mut angles)?;
+        if let Some(req) = request {
+            type Move = unsafe extern "C" fn(*const std::ffi::c_char, f64, f64, u32) -> i32;
+            let rule = device.motion().ok_or("motion disabled")?;
+            let i = device
+                .joints()
+                .iter()
+                .position(|key| key == &req.joint)
+                .ok_or("unknown joint")?;
+            rule.validate(angles[i], req.target, req.ms)?;
+            let dispatch = library
+                .get::<Move>(b"hard_move_v1")
+                .map_err(|e| e.to_string())?;
+            let status = dispatch(keys[i], angles[i], req.target, req.ms);
+            if status != 0 {
+                return Err(format!("native move failed with status {status}"));
+            }
+            sample(&mut angles)?;
+            if (angles[i] - req.target).abs() > 0.0001 {
+                return Err("motion not confirmed by feedback".into());
+            }
+        }
+    }
+    Ok(angles)
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let child = args.first().is_some_and(|arg| arg == "__worker");
+    let args = if child { &args[1..] } else { &args[..] };
+    if let [mode, file, allow, rest @ ..] = args
+        && (mode == "session" || mode == "__session")
+        && allow == "--allow-native"
+        && (rest.is_empty() || (rest.len() == 1 && rest[0] == "--execute"))
+    {
+        let path = Path::new(file);
+        let text = bounded(fs::File::open(path).map_err(|e| e.to_string())?, 65536)?;
+        let device = hard::parse(&text).map_err(|e| e.to_string())?;
+        if device.stale_ms().is_none() {
+            return Err("session requires lifecycle supervised".into());
+        }
+        return if mode == "session" {
+            session::run(&device, args)
+        } else {
+            session::backend(&device, path, !rest.is_empty())
+        };
+    }
+    let mut request = None;
+    let (mode, file, allow) = match args {
+        [mode, file, joint, target, ms, allow, execute]
+            if mode == "move" && allow == "--allow-native" && execute == "--execute" =>
+        {
+            request = Some(Request {
+                joint: joint.to_str().ok_or("invalid joint")?.into(),
+                target: target
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|n: &f64| n.is_finite())
+                    .ok_or("invalid target")?,
+                ms: ms
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|d| (100..=5000).contains(d))
+                    .ok_or("invalid duration")?,
+            });
+            (mode, file, true)
+        }
+        [arg] if arg == "--help" || arg == "-h" => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        [arg] if arg == "--version" => {
+            println!("hard {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        [mode, file] if mode == "check" || mode == "inspect" || mode == "observe" => {
+            (mode, file, false)
+        }
+        [mode, file, flag] if mode == "observe" && flag == "--allow-network" => (mode, file, false),
+        [mode, file, flag] if mode == "observe" && flag == "--allow-native" => (mode, file, true),
+        _ => return Err(HELP.into()),
+    };
+    let path = Path::new(file);
+    let text = fs::File::open(path)
+        .map_err(|e| e.to_string())
+        .and_then(|f| bounded(f, 65536))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let device = hard::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if mode == "inspect" {
+        return inspect::inspect(&device, path);
+    }
+    if mode == "check" {
+        println!("{}", json!(device));
+        return Ok(());
+    }
+    if request.is_some() && device.stale_ms().is_some() {
+        return Err("supervised motion requires a session".into());
+    }
+    if let Some(req) = &request {
+        let rule = device.motion().ok_or("motion disabled")?;
+        if rule.joint != req.joint || !(rule.lower..=rule.upper).contains(&req.target) {
+            return Err("joint or target outside motion permission".into());
+        }
+    }
+    let positions = match device.source() {
+        Source::Stdin | Source::Tcp { .. } | Source::Udp { .. } => {
+            let data = if matches!(device.source(), Source::Stdin) {
+                bounded(io::stdin().lock(), 1048576)?
+            } else {
+                if !args.last().is_some_and(|a| a == "--allow-network") {
+                    return Err("network observation requires --allow-network".into());
+                }
+                #[cfg(not(feature = "network"))]
+                return Err("build HARD with --features network".into());
+                #[cfg(feature = "network")]
+                network::receive(device.source()).map_err(|e| e.to_string())?
+            };
+            if !data.trim_start().starts_with('{') {
+                return Err("expected one JSON object".into());
+            }
+            let frame = serde_json::from_str(&data).map_err(|e| format!("invalid frame: {e}"))?;
+            device.select(frame)?
+        }
+        source => {
+            let library = match source {
+                Source::Native { library }
+                | Source::Buffer { library, .. }
+                | Source::FloatBuffer { library, .. } => Some(library.as_str()),
+                Source::Ros { .. } => None,
+                Source::Stdin | Source::Tcp { .. } | Source::Udp { .. } => unreachable!(),
+            };
+            if !allow {
+                return Err(
+                    "native execution requires --allow-native for a trusted library".into(),
+                );
+            }
+            let target = crate::ros::provider_path(path, library)?;
+            if target.is_symlink() {
+                return Err("native library cannot be a symlink".into());
+            }
+            if !target.is_file() {
+                return Err(format!("not a regular file: {}", target.display()));
+            }
+            if !child {
+                return worker::run(args, device.joints(), device.name());
+            }
+            native(&device, &target, request)?
+        }
+    };
+    println!(
+        "{}",
+        json!({"device":device.name(),"names":device.joints(),"positions":positions,"unit":"rad"})
+    );
+    Ok(())
+}
+fn main() -> ExitCode {
+    if let Err(e) = run() {
+        eprintln!("hard: {e}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}

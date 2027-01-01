@@ -1,0 +1,8 @@
+hard 0.0.1
+
+device bench {
+    transport tcp {
+        connect 127.0.0.1:7001 json
+    }
+    joints axis 1..2
+}

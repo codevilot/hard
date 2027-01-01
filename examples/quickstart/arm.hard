@@ -1,0 +1,7 @@
+hard 0.0.1
+
+device bench_arm {
+    observe stdin
+    joints axis_ 1..2
+    joint wrist
+}
