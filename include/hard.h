@@ -33,6 +33,10 @@ typedef struct {
 } hard_report;
 int32_t hard_setup_v2(uint32_t startup_ms, const char *fault_topic, const char *supervisor);
 int32_t hard_poll_v2(uint32_t max_age_ms, hard_report *report);
+/* Optional action provider. Poll the borrowed callback during dispatch.
+ * Return 32 only after verified stationary cancellation, 33 on uncertainty. */
+int32_t hard_move_v3(const char *name, double expected, double target, uint32_t duration_ms,
+                     int32_t (*interrupt_requested)(void));
 int32_t hard_move_v2(const char *name, double expected, double target, uint32_t duration_ms);
 #ifdef __cplusplus
 }

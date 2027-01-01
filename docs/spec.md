@@ -1,6 +1,6 @@
 # HARD 0.0.1 reference
 
-See [lifecycle bindings](lifecycle.md) for native power, driver inventory and error labels in CLI 0.0.2.
+See [ROS 2 server declarations](server.md) for CLI 0.0.3 and [lifecycle bindings](lifecycle.md) for native power, driver inventory and error labels in CLI 0.0.2.
 
 The core grammar covers recorded samples and native providers. See [bindings](bindings.md) and [supervised sessions](session.md) for additional sources and lifecycle requirements. Native ABI suffixes identify function signatures independently of the document version.
 

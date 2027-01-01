@@ -30,9 +30,16 @@ type Poll2 = unsafe extern "C" fn(u32, *mut Report) -> i32;
 type Setup = unsafe extern "C" fn(u32, *const c_char, *const c_char) -> i32;
 type Move = unsafe extern "C" fn(*const c_char, f64, f64, u32) -> i32;
 
+type Interruptible =
+    unsafe extern "C" fn(*const c_char, f64, f64, u32, extern "C" fn() -> i32) -> i32;
+enum Dispatch<'a> {
+    Sync(Symbol<'a, Move>),
+    Cooperative(Symbol<'a, Interruptible>),
+}
+
 pub struct Guard<'a> {
     poll: Symbol<'a, Poll2>,
-    dispatch: Option<Symbol<'a, Move>>,
+    dispatch: Option<Dispatch<'a>>,
     joint: CString,
     age: u32,
 }
@@ -54,7 +61,18 @@ impl<'a> Guard<'a> {
                 .map_err(|e| e.to_string())?;
             let send = device
                 .motion()
-                .map(|_| lib.get::<Move>(b"hard_move_v2"))
+                .map(|_| {
+                    if device
+                        .server
+                        .as_ref()
+                        .is_some_and(|s| s.endpoints.contains_key("move"))
+                    {
+                        lib.get::<Interruptible>(b"hard_move_v3")
+                            .map(Dispatch::Cooperative)
+                    } else {
+                        lib.get::<Move>(b"hard_move_v2").map(Dispatch::Sync)
+                    }
+                })
                 .transpose()
                 .map_err(|e| e.to_string())?;
             let events = text(device.fault_topic.as_deref().unwrap_or(""))?;
@@ -109,7 +127,18 @@ impl<'a> Guard<'a> {
         let Some(dispatch) = &self.dispatch else {
             return 34;
         };
-        unsafe { dispatch(self.joint.as_ptr(), expected, target, ms) }
+        unsafe {
+            match dispatch {
+                Dispatch::Sync(send) => send(self.joint.as_ptr(), expected, target, ms),
+                Dispatch::Cooperative(send) => send(
+                    self.joint.as_ptr(),
+                    expected,
+                    target,
+                    ms,
+                    crate::session::interrupt_requested,
+                ),
+            }
+        }
     }
 }
 

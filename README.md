@@ -1,6 +1,6 @@
 # HARD
 
-[Start here for lifecycle bindings](docs/lifecycle.md) · [In-memory device](examples/lifecycle/arm.hard)
+[Serve a ROS 2 interface](docs/server.md) · [Lifecycle bindings](docs/lifecycle.md) · [In-memory device](examples/lifecycle/arm.hard)
 
 
 [![CI](https://github.com/codevilot/hard/actions/workflows/ci.yml/badge.svg)](https://github.com/codevilot/hard/actions/workflows/ci.yml)
@@ -8,9 +8,17 @@
 
 **Hardware Abstraction Runtime Definition** is a declarative language and Rust runtime for reading device state and issuing bounded joint commands. A `.hard` file describes one device, its data source, joint order and optional motion limits.
 
-The `hard-runtime` package provides the `hard` CLI and Rust library. Version 0.0.2 supports recorded data, [TCP and UDP observations](docs/bindings.md#transport-blocks), trusted native providers, [C buffers and ROS 2](docs/bindings.md). See [inspection and provider setup](docs/session-v2.md) and [supervised sessions](docs/session.md) before integrating hardware.
+The `hard-runtime` package provides the `hard` CLI and Rust library. Version 0.0.3 supports recorded data, [TCP and UDP observations](docs/bindings.md#transport-blocks), trusted native providers, [C buffers and ROS 2](docs/bindings.md). See [inspection and provider setup](docs/session-v2.md) and [supervised sessions](docs/session.md) before integrating hardware.
 
 For ROS 2 subscriptions, motor monitoring and trajectory actions, build the [integrated Linux transport](docs/bindings.md#built-in-ros-2-transport) and see the [typed device example](examples/ros2/ros2.hard).
+
+## Serve a device
+
+A [server block](examples/server/arm.hard) exposes typed services, periodic
+joint and state topics, error events and a bounded trajectory action.
+Use the [isolated ROS test](docs/server.md) to try a real client against a
+simulated shared library. Existing SetBool drivers can keep their own
+control loops behind a distinct upstream endpoint.
 
 ## Read a recorded sample
 

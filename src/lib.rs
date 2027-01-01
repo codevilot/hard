@@ -6,8 +6,10 @@
 //! # Ok::<(), hard::Diagnostic>(())
 //! ```
 mod lifecycle;
+mod server;
 pub use lifecycle::Lifecycle;
 use serde::{Deserialize, Serialize};
+pub use server::Server;
 use std::{collections::HashMap, fmt};
 
 /// Maximum number of joints after range expansion.
@@ -117,6 +119,8 @@ pub struct Device {
     pub supervisor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<Lifecycle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<Server>,
 }
 
 /// One-based source line and an actionable diagnostic.
@@ -185,6 +189,8 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
     let mut supervisor = None;
     let mut block = None;
     let mut has_transport = false;
+    let mut server: Option<Server> = None;
+    let mut serving = false;
     let mut scoped = false;
     let mut closed = false;
     for (row, line) in text.lines().enumerate() {
@@ -216,6 +222,22 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                 ["device", name, "{"] if identifier(name) => device = Some(name.to_string()),
                 _ => return Err(error("expected 'device NAME {'")),
             }
+            continue;
+        }
+        if serving {
+            if tokens == ["}"] {
+                serving = false;
+            } else {
+                server.as_mut().unwrap().add(&tokens).map_err(error)?;
+            }
+            continue;
+        }
+        if block.is_none() && tokens == ["server", "ros2", "{"] {
+            if server.is_some() {
+                return Err(error("duplicate server block"));
+            }
+            server = Some(Server::default());
+            serving = true;
             continue;
         }
         // A device may use one scoped transport or legacy flat declarations.
@@ -578,7 +600,8 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
         plan.validate(source.as_ref().unwrap(), stale_ms)
             .map_err(eof)?;
     }
-    Ok(Device {
+    let result = Device {
+        server,
         lifecycle,
         hard: version.unwrap(),
         stale_ms,
@@ -602,7 +625,11 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
         device,
         source: source.ok_or_else(|| eof("missing source"))?,
         joints,
-    })
+    };
+    if let Some(server) = &result.server {
+        server.validate(&result).map_err(eof)?;
+    }
+    Ok(result)
 }
 
 /// One input frame. Positions are radians in the order given by names.

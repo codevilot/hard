@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.3
+
+- Serve ROS 2 services, publish timed state and joint samples, and relay error events.
+- Add single-joint action goals and cooperative interruption via hard_move_v3.
+- Forward SetBool requests to a separate driver service with bounded waits.
+- Recognize emergency stop button and invalid stop input messages in the ROS transport.
+
+See the [server guide](docs/server.md) for supported types, permissions and limits.
+
 ## 0.0.2
 
 - Declare native lifecycle hooks, idle polling, fault labels and a separate power permission.

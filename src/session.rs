@@ -11,7 +11,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn lines(input: impl io::Read + Send + 'static, limit: usize) -> mpsc::Receiver<String> {
+// One isolated provider per worker process. The reader requests a stop and the worker clears it after dispatch.
+// Cancellation never calls the SDK from a second thread.
+use std::sync::atomic::{AtomicBool, Ordering};
+static INTERRUPT: AtomicBool = AtomicBool::new(false);
+pub extern "C" fn interrupt_requested() -> i32 {
+    i32::from(INTERRUPT.load(Ordering::SeqCst))
+}
+
+fn lines(
+    input: impl io::Read + Send + 'static,
+    limit: usize,
+    cooperative: bool,
+) -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut reader = io::BufReader::new(input);
@@ -25,8 +37,17 @@ fn lines(input: impl io::Read + Send + 'static, limit: usize) -> mpsc::Receiver<
                 .is_err()
                 || line.len() > limit
                 || !line.ends_with('\n')
-                || tx.send(line).is_err()
             {
+                if cooperative {
+                    INTERRUPT.store(true, Ordering::SeqCst);
+                }
+                break;
+            }
+            if cooperative && line.trim() == "interrupt" {
+                INTERRUPT.store(true, Ordering::SeqCst);
+                continue;
+            }
+            if tx.send(line).is_err() {
                 break;
             }
         }
@@ -41,7 +62,7 @@ pub fn run(device: &Device, args: &[OsString]) -> Result<(), String> {
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let rx = lines(child.stdout.take().unwrap(), 32768);
+    let rx = lines(child.stdout.take().unwrap(), 32768, false);
     let result = loop {
         match rx.recv_timeout(Duration::from_secs(8)) {
             Ok(line) if line.trim() == "." => continue,
@@ -164,7 +185,14 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
                 .motion()
                 .is_none_or(|m| (m.lower..=m.upper).contains(&pos))
     };
-    let input = lines(io::stdin(), 4096);
+    let input = lines(
+        io::stdin(),
+        4096,
+        device
+            .server
+            .as_ref()
+            .is_some_and(|s| s.endpoints.contains_key("move")),
+    );
     let mut state = "DISCONNECTED";
     let mut failure = None;
     let mut heartbeat = Instant::now();
@@ -324,8 +352,15 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
                         .is_some_and(|m| m.validate(pos, target, ms).is_ok())
                 {
                     let result = guard.send(pos, target, ms);
+                    INTERRUPT.store(false, Ordering::SeqCst);
                     (code, id, pos, faults) = guard.poll();
                     let measured = pos;
+                    // A cancellation acknowledgement with broken telemetry cannot prove a stop.
+                    let result = if result == 32 && (code != 0 || !valid(measured)) {
+                        33
+                    } else {
+                        result
+                    };
                     {
                         outcome = Some(match result {
                             0 => "COMPLETED",

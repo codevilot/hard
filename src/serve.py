@@ -1,0 +1,359 @@
+"""Embedded by the CLI. Only Rust-validated, fixed ROS types and operations."""
+import json
+import math
+import queue
+import subprocess
+import sys
+import threading
+import time
+
+import rclpy
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor, ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import JointState
+from std_msgs.msg import String
+from std_srvs.srv import SetBool, Trigger
+
+
+class Session:
+    """One persistent, supervised worker. Never load an SDK in a ROS callback."""
+
+    def __init__(self, exe, path, move, notify):
+        args = [exe, "session", path, "--allow-native"]
+        if move:
+            args.append("--execute")
+        args.append("--allow-power")
+        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        text=True, bufsize=1)
+        self.replies = queue.Queue()
+        self.notify = notify
+        self.broken = False
+        self.write_lock = threading.Lock()
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        try:
+            for line in self.process.stdout:
+                frame = json.loads(line)
+                if frame["event"] in ("fault", "diagnostics"):
+                    self.notify(frame)
+                else:
+                    self.replies.put(frame)
+        finally:
+            self.broken = True
+            self.replies.put(None)
+
+    def send(self, line):
+        with self.write_lock:
+            if self.broken:
+                raise RuntimeError("session lost")
+            self.process.stdin.write(line + "\n")
+            self.process.stdin.flush()
+
+    def call(self, command):
+        self.send(command)
+        return self.reply(command)
+
+    def reply(self, command):
+        try:
+            frame = self.replies.get(timeout=9)
+        except queue.Empty:
+            self.broken = True
+            raise RuntimeError("session response timed out") from None
+        if frame is None or frame["event"] != command.split()[0]:
+            self.broken = True
+            raise RuntimeError("session reply missing or out of order")
+        return frame
+
+    def close(self):
+        try:
+            self.process.stdin.close()
+            self.process.wait(timeout=9)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+
+class Server(Node):
+    def __init__(self, exe, path, plan):
+        super().__init__("hard_" + plan["device"], use_global_arguments=False)
+        self.plan = plan
+        self.ep = ep = plan["server"]["endpoints"]
+        self.group = ReentrantCallbackGroup()
+        self.busy = threading.Lock()
+        self.session = None
+        self.frame = {"state": "WAITING"}
+        self.latest = None
+        self.uncertain = False
+        self.last_error = None
+        self.outputs = {}
+        self.move_lock = threading.Lock()
+        self.moving = False
+        self.interrupted = False
+        self.age = plan["stale_ms"] / 1000
+        for key in ("errors", "state", "joints"):
+            if key in ep:
+                self.outputs[key] = self.create_publisher(
+                    JointState if key == "joints" else String, ep[key], 10)
+        if "client" in ep:
+            self.upstream = self.create_client(SetBool, ep["client"], callback_group=self.group)
+            self.create_subscription(JointState, plan["source"]["topic"],
+                                     self.receive, qos_profile_sensor_data)
+            self.create_subscription(String, plan["fault_topic"],
+                                     lambda msg: self.error({"source": "driver", "raw": msg.data}), 10)
+        else:
+            self.session = Session(exe, path, "move" in ep, self.notify)
+            try:
+                self.notify(self.session.call("connect"))
+                if self.frame["state"] != "CONNECTED":
+                    raise RuntimeError("initial connection failed")
+            except Exception:
+                self.session.close()
+                raise
+            self.create_timer(min(1 / plan["server"]["rates"].get("joints", 20), self.age / 2), self.refresh)
+        for key in ("power", "driver", "reset", "status", "cancel"):
+            if key in ep:
+                self.create_service(SetBool if key in ("driver", "power") else Trigger,
+                                    ep[key], self.handler(key), callback_group=self.group)
+        for key, rate in plan["server"]["rates"].items():
+            self.create_timer(1.0 / rate, lambda k=key: self.publish(k))
+        if "move" in ep:
+            from rclpy.action import ActionServer
+            from control_msgs.action import FollowJointTrajectory
+            self.action = ActionServer(self, FollowJointTrajectory, ep["move"],
+                                       self.execute, goal_callback=self.goal,
+                                       cancel_callback=self.cancel, callback_group=self.group)
+
+    def error(self, detail):
+        self.last_error = detail
+        if "errors" in self.outputs:
+            self.outputs["errors"].publish(String(data=json.dumps(detail)))
+
+    def notify(self, frame):
+        self.sample_time = time.monotonic()
+        self.sample_stamp = self.get_clock().now().to_msg()
+        self.frame = frame
+        if frame.get("error") and (frame["event"] != "status" or self.last_error is None):
+            self.error(frame)
+
+    def refresh(self):
+        if self.session.broken or self.uncertain:
+            self.frame = {"state": "UNKNOWN", "error": "SESSION_LOST"}
+            if self.last_error != self.frame:
+                self.error(self.frame)
+            return
+        if self.busy.acquire(False):
+            try:
+                self.notify(self.session.call("status"))
+            except (RuntimeError, OSError) as exc:
+                self.lost(exc)
+            finally:
+                self.busy.release()
+
+    def lost(self, exc):
+        self.uncertain = True
+        self.latest = None
+        self.frame = {"state": "UNKNOWN", "error": str(exc)}
+        self.error(self.frame)
+
+    def receive(self, msg):
+        self.latest = None
+        if len(msg.name) != len(msg.position) or len(set(msg.name)) != len(msg.name):
+            self.error({"error": "INVALID_JOINT_FRAME"})
+            return
+        values = dict(zip(msg.name, msg.position))
+        names = self.plan["joints"]
+        if not all(n in values and math.isfinite(values[n]) for n in names):
+            self.error({"error": "MISSING_OR_INVALID_JOINT"})
+            return
+        self.latest = (time.monotonic(), JointState(header=msg.header, name=names,
+                                                   position=[values[n] for n in names]))
+
+    def sample(self):
+        if self.session:
+            if ("joints" not in self.outputs or self.busy.locked() or self.session.broken or self.frame["state"] != "READY"
+                    or time.monotonic() - self.sample_time > self.age):
+                return None
+            value = self.frame.get("position")
+            if value is None:
+                return None
+            sample = JointState(name=self.plan["joints"], position=[value])
+            sample.header.stamp = self.sample_stamp
+            return sample
+        latest = self.latest
+        if latest is None or time.monotonic() - latest[0] > self.age:
+            return None
+        stamp = latest[1].header.stamp
+        delta = self.get_clock().now().nanoseconds - stamp.sec * 10**9 - stamp.nanosec
+        return latest[1] if 0 <= delta <= self.age * 1e9 else None
+
+    def status(self):
+        return json.dumps(dict(self.frame, busy=self.busy.locked(),
+                               sample_available=self.sample() is not None,
+                               last_error=self.last_error))
+
+    def publish(self, key):
+        msg = String(data=self.status()) if key == "state" else self.sample()
+        if msg is not None:
+            self.outputs[key].publish(msg)
+
+    def forward(self, start):
+        if not self.upstream.wait_for_service(timeout_sec=1.0):
+            return False, "driver unavailable"
+        if self.count_services(self.ep["client"]) != 1 or self.count_services(self.ep["driver"]) != 1:
+            return False, "expected unique service endpoints"
+        done = threading.Event()
+        future = self.upstream.call_async(SetBool.Request(data=start))
+        future.add_done_callback(lambda _: done.set())
+        if not done.wait(8) or future.cancelled():
+            self.upstream.remove_pending_request(future)
+            raise RuntimeError("driver acknowledgement unknown")
+        reply = future.result()
+        self.frame = {"state": "ACCEPTED" if reply.success else "REJECTED",
+                      "requested": "start" if start else "stop", "message": reply.message}
+        return reply.success, reply.message
+
+    def handler(self, key):
+        def callback(request, response):
+            if key == "status":
+                response.success = True
+                response.message = self.status()
+                return response
+            if self.uncertain:
+                response.message = "RECONCILIATION_REQUIRED"
+                return response
+            if self.count_services(self.ep[key]) != 1:
+                response.message = "AMBIGUOUS_SERVICE"
+                return response
+            if not self.busy.acquire(False):
+                response.message = "BUSY"
+                return response
+            try:
+                if key == "driver":
+                    response.success, response.message = self.forward(request.data)
+                    if not response.success:
+                        self.error({"error": response.message, "request": key})
+                else:
+                    command = ("power-on" if request.data else "power-off") if key == "power" else key
+                    frame = self.session.call(command)
+                    self.notify(frame)
+                    response.success = not frame["error"] and not frame["request_error"]
+                    response.message = json.dumps(frame)
+            except Exception as exc:
+                self.lost(exc)
+                response.success = False
+                response.message = str(exc)
+            finally:
+                self.busy.release()
+            return response
+        return callback
+
+    def goal(self, goal):
+        from rclpy.action import GoalResponse
+        t = goal.trajectory
+        rule = self.plan["motion"]
+        if (t.joint_names != [rule["joint"]] or len(t.points) != 1 or
+                t.header.stamp.sec or t.header.stamp.nanosec or t.header.frame_id or
+                goal.multi_dof_trajectory.points or goal.multi_dof_trajectory.joint_names or
+                goal.path_tolerance or goal.goal_tolerance or goal.component_path_tolerance or
+                goal.component_goal_tolerance or goal.goal_time_tolerance.sec or
+                goal.goal_time_tolerance.nanosec):
+            return GoalResponse.REJECT
+        point = t.points[0]
+        duration = point.time_from_start
+        ms = duration.sec * 1000 + duration.nanosec // 1000000
+        if (len(point.positions) != 1 or point.velocities or point.accelerations or point.effort
+                or duration.nanosec >= 10**9 or duration.nanosec % 1000000 or not 100 <= ms <= 5000
+                or not self.busy.acquire(False)):
+            return GoalResponse.REJECT
+        pos = self.frame.get("position")
+        target = point.positions[0]
+        if (time.monotonic() - self.sample_time > self.age or self.frame["state"] != "READY" or pos is None or self.session.broken or self.uncertain
+                or not rule["lower"] <= target <= rule["upper"]
+                or not 0 < abs(target - pos) <= rule["max_step"]
+                or 1500 * abs(target - pos) / ms > rule["max_speed"]):
+            self.busy.release()
+            return GoalResponse.REJECT
+        with self.move_lock:
+            self.interrupted = False
+            self.moving = True
+        return GoalResponse.ACCEPT
+
+    def cancel(self, handle):
+        from rclpy.action import CancelResponse
+        with self.move_lock:
+            if not self.moving or self.session.broken:
+                return CancelResponse.REJECT
+            self.interrupted = True
+            self.session.send("interrupt")
+            return CancelResponse.ACCEPT
+
+    def execute(self, handle):
+        from control_msgs.action import FollowJointTrajectory
+        result = FollowJointTrajectory.Result()
+        t = handle.request.trajectory
+        p = t.points[0]
+        ms = p.time_from_start.sec * 1000 + p.time_from_start.nanosec // 1000000
+        try:
+            with self.move_lock:
+                if self.interrupted:
+                    command = "cancel"
+                else:
+                    command = f"move {t.joint_names[0]} {p.positions[0]} {ms}"
+                self.session.send(command)
+            frame = self.session.reply(command)
+            self.notify(frame)
+            with self.move_lock:
+                self.moving = False
+            if (handle.is_cancel_requested and not frame["reconciliation_required"] and
+                    (frame["motion"] == "CANCELED_STATIONARY" or
+                     (command == "cancel" and not frame["error"]))):
+                handle.canceled()
+            elif frame["motion"] == "COMPLETED" and not frame["error"] and not self.interrupted:
+                handle.succeed()
+            else:
+                result.error_code = result.GOAL_TOLERANCE_VIOLATED
+                result.error_string = frame["error"] or "unconfirmed result"
+                handle.abort()
+        except Exception as exc:
+            self.lost(exc)
+            result.error_code = result.INVALID_GOAL
+            result.error_string = str(exc)
+            handle.abort()
+        finally:
+            with self.move_lock:
+                self.moving = False
+            self.busy.release()
+        return result
+
+
+def main():
+    exe, path, data = sys.argv[1:]
+    plan = json.loads(data)
+    rclpy.init(args=[])
+    node = Server(exe, path, plan)
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        with node.move_lock:
+            if node.moving and not node.session.broken:
+                node.interrupted = True
+                try:
+                    node.session.send("interrupt")
+                except (OSError, RuntimeError):
+                    pass
+        executor.shutdown()
+        if node.session:
+            node.session.close()
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()

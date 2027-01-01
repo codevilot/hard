@@ -20,6 +20,8 @@ use std::{
 const HELP: &str = "HARD — Hardware Abstraction Runtime Definition
 
 Usage:
+  hard serve FILE --allow-native [--allow-power] [--execute]
+  hard serve FILE --allow-driver
   hard driver FILE start|stop --execute
   hard check FILE
   hard inspect FILE
@@ -178,6 +180,40 @@ fn run() -> Result<(), String> {
                 rest.iter().any(|a| a == "--allow-power"),
             )
         };
+    }
+    if let [mode, file, flags @ ..] = args
+        && mode == "serve"
+    {
+        let path = Path::new(file);
+        let text = bounded(fs::File::open(path).map_err(|e| e.to_string())?, 65536)?;
+        let device = hard::parse(&text).map_err(|e| e.to_string())?;
+        let server = device.server.as_ref().ok_or("missing server ros2 block")?;
+        let native = server.endpoints.contains_key("power");
+        let expected: &[&str] = if server.endpoints.contains_key("move") {
+            &["--allow-native", "--allow-power", "--execute"]
+        } else if native {
+            &["--allow-native", "--allow-power"]
+        } else {
+            &["--allow-driver"]
+        };
+        if flags.len() != expected.len()
+            || !expected.iter().all(|key| flags.iter().any(|f| f == key))
+        {
+            return Err("explicit permissions required for declared server".into());
+        }
+        let mut cmd = std::process::Command::new("/usr/bin/python3");
+        cmd.arg("-c")
+            .arg(include_str!("serve.py"))
+            .arg(env::current_exe().map_err(|e| e.to_string())?)
+            .arg(path.canonicalize().map_err(|e| e.to_string())?)
+            .arg(json!(device).to_string());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            return Err(cmd.exec().to_string());
+        }
+        #[cfg(not(unix))]
+        return Err("ROS server requires Unix".into());
     }
     let mut request = None;
     let (mode, file, allow) = match args {

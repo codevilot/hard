@@ -10,8 +10,7 @@ def request(node, endpoint, start):
     client = node.create_client(SetBool, endpoint)
     if not client.wait_for_service(timeout_sec=3.0):
         return "unavailable", "No service found"
-    if sum(endpoint == path for name, ns in node.get_node_names_and_namespaces()
-           for path, _ in node.get_service_names_and_types_by_node(name, ns)) != 1:
+    if node.count_services(endpoint) != 1:
         return "ambiguous", "Expected exactly one server"
     future = client.call_async(SetBool.Request(data=start))
     rclpy.spin_until_future_complete(node, future, timeout_sec=10.0)

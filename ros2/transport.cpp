@@ -121,7 +121,8 @@ int classify(const std::string &text) {
         {"MOTOR_POSITION_FOLLOWING_ERROR",24},{"MOTOR_POSITION_OR_SPEED_LIMIT_EXCEEDED",25},
         {"MOTOR_COMMUNICATION_FAILED",4},{"ROBOT_STATE_UNAVAILABLE",3},
         {"MOTOR_PORT_IN_USE",26},{"MOTOR_STATUS_PACKET_INVALID",27},
-        {"DEFAULT_GRIPPER_NOT_DETECTED",28},{"EMERGENCY_STOP",9}};
+        {"DEFAULT_GRIPPER_NOT_DETECTED",28},{"EMERGENCY_STOP",9},
+        {"ROBOT_EMERGENCY_STOP_PRESSED",9},{"ROBOT_EMERGENCY_STOP_INPUT_INVALID",9}};
     auto end=text.find(']');
     if (text.empty() || text.front()!='[' || end==std::string::npos || end>80) return 29;
     auto it=codes.find(text.substr(1,end-1));

@@ -32,7 +32,17 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
         if device.startup_ms.is_some() {
             required.extend(["hard_setup_v2", "hard_poll_v2"]);
             if device.motion().is_some() {
-                required.push("hard_move_v2");
+                required.push(
+                    if device
+                        .server
+                        .as_ref()
+                        .is_some_and(|s| s.endpoints.contains_key("move"))
+                    {
+                        "hard_move_v3"
+                    } else {
+                        "hard_move_v2"
+                    },
+                );
             }
         } else if device.motion().is_some() {
             required.push("hard_move_v1")
@@ -72,7 +82,7 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
     println!(
         "{}",
         json!({"device":device.name(),"library":library.unwrap_or("builtin:ros2"),"architecture":format!("{:?}",elf.architecture()),
-        "lifecycle":device.lifecycle,"required":required,"missing":missing,"executed":false,"signature_verified":false,
+        "server":device.server,"lifecycle":device.lifecycle,"required":required,"missing":missing,"executed":false,"signature_verified":false,
         "manual_checks":["C ABI and return convention","units and joint order","dependencies and side effects"]})
     );
     if missing.is_empty() {
