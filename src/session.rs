@@ -146,7 +146,7 @@ pub(crate) fn reason(code: i32) -> &'static str {
 pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Result<(), String> {
     let library = match device.source() {
         Source::Ros { .. } => None,
-        Source::Native { library } => Some(library.as_str()),
+        Source::Native { library } | Source::Channel { library, .. } => Some(library.as_str()),
         _ => return Err("unsupported session source".into()),
     };
     let target = crate::ros::provider_path(path, library)?;
@@ -157,7 +157,9 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
     // SAFETY: --allow-native trusts the ABI. All borrowed buffers live through each call.
     let lib = unsafe { crate::ros::open(device, &target) }?;
     unsafe {
-        if lib.get::<Abi>(b"hard_abi").map_err(|e| e.to_string())?() != 1 {
+        if !matches!(device.source(), Source::Channel { .. })
+            && lib.get::<Abi>(b"hard_abi").map_err(|e| e.to_string())?() != 1
+        {
             return Err("unsupported ABI".into());
         }
         if let Source::Ros { topic } = device.source() {
@@ -215,8 +217,11 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
         let mut spontaneous = false;
         let previously_faulted = state == "FAULT";
         if hooks.is_some() && state == "DISCONNECTED" && event == "connect" && !linked {
+            let started = Instant::now();
             linked = invoke("connect");
-            if !linked {
+            let late = matches!(device.source(), Source::Channel { .. })
+                && started.elapsed() > Duration::from_millis(device.startup_ms.unwrap().into());
+            if !linked || late {
                 failure = Some(("CONNECT_UNCONFIRMED", -1));
                 locked = true;
                 state = "FAULT";

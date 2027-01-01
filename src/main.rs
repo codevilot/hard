@@ -21,6 +21,7 @@ const HELP: &str = "HARD — Hardware Abstraction Runtime Definition
 
 Usage:
   hard serve FILE --allow-native [--allow-power] [--execute]
+  hard serve FILE --allow-ros
   hard serve FILE --allow-driver
   hard driver FILE start|stop --execute
   hard check FILE
@@ -69,6 +70,22 @@ fn native(device: &Device, path: &Path, request: Option<Request>) -> Result<Vec<
     // The parser limits count to 256. Symbol lookup cannot validate signatures.
     unsafe {
         let library = ros::open(device, path)?;
+        if let Source::Channel { symbol, ids, .. } = device.source() {
+            type ReadChannel = unsafe extern "C" fn(u32, *mut f64) -> i32;
+            let read = library
+                .get::<ReadChannel>(symbol.as_bytes())
+                .map_err(|e| e.to_string())?;
+            for (&id, angle) in ids.iter().zip(&mut angles) {
+                let status = read(id, angle);
+                if status != 0 || !angle.is_finite() {
+                    return Err(format!("channel {id} invalid or missing (status {status})"));
+                }
+                if device.buffer_unit.as_deref() == Some("deg") {
+                    *angle = angle.to_radians();
+                }
+            }
+            return Ok(angles);
+        }
         if let Source::Buffer { symbol, .. } | Source::FloatBuffer { symbol, .. } = device.source()
         {
             let status = if matches!(device.source(), Source::FloatBuffer { .. }) {
@@ -193,8 +210,12 @@ fn run() -> Result<(), String> {
             &["--allow-native", "--allow-power", "--execute"]
         } else if native {
             &["--allow-native", "--allow-power"]
-        } else {
+        } else if server.endpoints.contains_key("driver") {
             &["--allow-driver"]
+        } else if matches!(device.source(), Source::Ros { .. }) {
+            &["--allow-ros"]
+        } else {
+            &["--allow-native"]
         };
         if flags.len() != expected.len()
             || !expected.iter().all(|key| flags.iter().any(|f| f == key))
@@ -203,7 +224,11 @@ fn run() -> Result<(), String> {
         }
         let mut cmd = std::process::Command::new("/usr/bin/python3");
         cmd.arg("-c")
-            .arg(include_str!("serve.py"))
+            .arg(concat!(
+                include_str!("telemetry.py"),
+                "\n",
+                include_str!("serve.py")
+            ))
             .arg(env::current_exe().map_err(|e| e.to_string())?)
             .arg(path.canonicalize().map_err(|e| e.to_string())?)
             .arg(json!(device).to_string());
@@ -271,6 +296,13 @@ fn run() -> Result<(), String> {
         println!("{}", json!(device));
         return Ok(());
     }
+    if device
+        .lifecycle
+        .as_ref()
+        .is_some_and(|p| p.feedback.is_some())
+    {
+        return Err("managed channel requires a session or server".into());
+    }
     if request.is_some() && device.stale_ms().is_some() {
         return Err("supervised motion requires a session".into());
     }
@@ -302,6 +334,7 @@ fn run() -> Result<(), String> {
         source => {
             let library = match source {
                 Source::Native { library }
+                | Source::Channel { library, .. }
                 | Source::Buffer { library, .. }
                 | Source::FloatBuffer { library, .. } => Some(library.as_str()),
                 Source::Ros { .. } => None,

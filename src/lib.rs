@@ -8,6 +8,7 @@
 mod flow;
 mod lifecycle;
 mod server;
+mod telemetry;
 pub use lifecycle::Lifecycle;
 use serde::{Deserialize, Serialize};
 pub use server::Server;
@@ -36,6 +37,13 @@ pub enum Source {
     Buffer { library: String, symbol: String },
     #[serde(rename = "c.f32")]
     FloatBuffer { library: String, symbol: String },
+    /// One read per channel, int32_t fn(uint32_t, double *).
+    #[serde(rename = "c.channel")]
+    Channel {
+        library: String,
+        symbol: String,
+        ids: Vec<u32>,
+    },
     /// A standard sensor_msgs/msg/JointState subscription.
     #[serde(rename = "ros2.joint_state")]
     Ros { topic: String },
@@ -389,7 +397,11 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                     if startup_ms.is_some() != stale_ms.is_some() {
                         return Err(error("supervised motion requires startup_ms"));
                     }
-                    if writable_ros != fault_topic.is_some()
+                    let proxy = matches!(source, Some(Source::Ros { .. }))
+                        && server
+                            .as_ref()
+                            .is_some_and(|s| s.endpoints.contains_key("driver"));
+                    if (writable_ros || proxy) != fault_topic.is_some()
                         || writable_ros != supervisor.is_some()
                         || writable_ros && fault_topic == supervisor
                     {
@@ -403,7 +415,13 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                         source,
                         Some(Source::Buffer { .. } | Source::FloatBuffer { .. })
                     );
-                    if buffer != buffer_unit.is_some() || buffer != order.is_some() {
+                    let channel = matches!(source, Some(Source::Channel { .. }));
+                    if let Some(Source::Channel { ids, .. }) = &source
+                        && ids.len() != joints.len()
+                    {
+                        return Err(error("expected one channel ID per joint"));
+                    }
+                    if (buffer || channel) != buffer_unit.is_some() || buffer != order.is_some() {
                         return Err(error("C buffers require units rad|deg and order INDICES"));
                     }
                     if let Some(indices) = &order {
@@ -440,7 +458,7 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                 }
                 ids.push(id);
             }
-            ["hook" | "error" | "poll_ms" | "driver", ..] => {
+            ["feedback" | "hook" | "error" | "poll_ms" | "driver", ..] => {
                 lifecycle
                     .get_or_insert_with(Lifecycle::default)
                     .add(&tokens)
@@ -511,6 +529,26 @@ pub fn parse(text: &str) -> Result<Device, Diagnostic> {
                         })
                         .collect::<Result<Vec<_>, _>>()?,
                 );
+            }
+            ["observe", "c.channel", lib, symbol, ids @ ..]
+                if lib.strip_suffix(".so").is_some_and(identifier)
+                    && identifier(symbol)
+                    && !ids.is_empty()
+                    && ids.len() <= LIMIT =>
+            {
+                let mut channels = Vec::new();
+                for id in ids {
+                    let n = id.parse::<u32>().map_err(|_| error("invalid channel ID"))?;
+                    if n.to_string() != *id || channels.contains(&n) {
+                        return Err(error("invalid or duplicate channel ID"));
+                    }
+                    channels.push(n);
+                }
+                source = Some(Source::Channel {
+                    library: lib.to_string(),
+                    symbol: symbol.to_string(),
+                    ids: channels,
+                });
             }
             ["observe", "c.f32", lib, symbol]
                 if lib.strip_suffix(".so").is_some_and(identifier) && identifier(symbol) =>

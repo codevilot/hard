@@ -1,0 +1,43 @@
+hard 0.0.1
+device switch_bench {
+    observe c.channel switch.so sdk_angle 7
+    units deg
+    joint wrist
+    feedback c.status sdk_status ready 8 off 4
+
+    on connect {
+        call sdk_open
+        verify connected
+    }
+    on power_on {
+        require off
+        call sdk_enable
+        verify ready
+    }
+    on power_off {
+        require ready
+        call sdk_disable
+        verify off
+    }
+    on cancel {
+        call sdk_cancel
+    }
+    on disconnect {
+        call sdk_close
+    }
+
+    lifecycle supervised 150
+    startup_ms 2500
+    every 10ms poll feedback
+    on fault cancel
+    error -7 SUPPLY_DENIED
+    error 29 UNKNOWN_MODE
+    on signal 29 require reconciliation
+
+    server ros2 {
+        service std_srvs/SetBool /sim/power power
+        service std_srvs/Trigger /sim/status status
+        publish sensor_msgs/JointState /sim/joints joints 10hz
+        publish std_msgs/String /sim/errors errors
+    }
+}

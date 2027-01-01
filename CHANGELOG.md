@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.6
+
+- Read C SDK channels by ID. Use explicit feedback and five lifecycle calls for compatible single-channel devices without HARD exports.
+- Serve read-only C and ROS sensors without a motion controller.
+- Map joint values, subscribe to scalar topics, classify driver errors and emit threshold events.
+- Forward SetBool to an existing driver with a freshness gate and latched start inhibition.
+- Test four definitions together with in-memory SDKs and an isolated ROS graph.
+
 ## 0.0.5
 
 - Read native power transitions as ordered requirements, calls and feedback checks.

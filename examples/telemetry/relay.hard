@@ -1,0 +1,37 @@
+hard 0.0.1
+
+device bench {
+    driver set_bool /demo/set
+    subscribe sensor_msgs/JointState /demo/positions
+    fault_topic /demo/fault
+    joint wrist
+    error 7 DEVICE_BUSY
+
+    server ros2 {
+        freshness 500ms
+        input std_msgs/Bool /demo/blocked blocked
+        when blocked == 1 inhibit_start INTERLOCK
+        classify BUSY 7
+        service std_srvs/SetBool /demo/set driver
+        client std_srvs/SetBool /backend/set driver
+        service std_srvs/Trigger /demo/status status
+        publish std_msgs/String /demo/errors errors
+    }
+
+    on start {
+        require unique client 1000ms
+        forward client true once
+        await reply 8000ms
+        on unknown lock
+    }
+    on stop {
+        require unique client 1000ms
+        forward client false once
+        await reply 8000ms
+        on unknown lock
+    }
+    on driver_error {
+        inhibit start
+        publish errors
+    }
+}

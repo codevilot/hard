@@ -11,7 +11,10 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
             return Err("network sources have no native library".into());
         }
         Source::Stdin => return Err("no library for stdin source".into()),
-        Source::FloatBuffer { library, symbol }
+        Source::Channel {
+            library, symbol, ..
+        }
+        | Source::FloatBuffer { library, symbol }
         | Source::Buffer {
             library, symbol, ..
         } => {
@@ -26,7 +29,7 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
     };
     if !matches!(
         device.source(),
-        Source::Buffer { .. } | Source::FloatBuffer { .. }
+        Source::Channel { .. } | Source::Buffer { .. } | Source::FloatBuffer { .. }
     ) {
         required.extend(["hard_abi", "hard_read_v1"]);
         if device.startup_ms.is_some() {
@@ -49,6 +52,9 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
         }
     }
     if let Some(plan) = &device.lifecycle {
+        if let Some(fb) = &plan.feedback {
+            required.push(fb.symbol.as_str());
+        }
         required.extend(plan.hooks.values().map(String::as_str));
     }
     let file = crate::ros::provider_path(path, library)?;

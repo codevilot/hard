@@ -15,6 +15,9 @@ The frame lists the wrist first. The definition places it last. The result is in
 
 | Example | What to try | Requirements |
 | --- | --- | --- |
+| [Channel SDK](telemetry/encoder.hard) | Read two channels in ID order | C compiler and Linux |
+| [SDK feedback](telemetry/switch.hard) | Verify a simulated power cycle without HARD exports | [Channel guide](../docs/telemetry.md) |
+| [ROS composition](telemetry/display.hard) | Join fields, transform angles and emit threshold events | ROS 2 Jazzy |
 | [Recorded sample](quickstart/arm.hard) | Reorder joints in the definition and observe the same frame | Default build |
 | [Native read](native/native.hard) | Compare the C provider with the recorded sample | [C11 build instructions](../README.md#read-the-same-sample-from-a-shared-library) |
 | [Synthetic motion](native/motion.hard) | Check the bounds of a simulated wrist | The bundled bench provider only |

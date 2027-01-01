@@ -90,7 +90,9 @@ class Server(Node):
         self.frame = {"state": "WAITING"}
         self.latest = None
         self.uncertain = False
-        self.flow = plan["lifecycle"]["flow"]
+        spec = plan["server"]["telemetry"]
+        self.readonly = "lifecycle" not in plan
+        self.flow = plan.get("lifecycle", {}).get("flow", {})
         self.start_inhibited = False
         self.driver_gate = threading.Lock()
         self.last_error = None
@@ -98,12 +100,18 @@ class Server(Node):
         self.move_lock = threading.Lock()
         self.moving = False
         self.interrupted = False
-        self.age = plan["stale_ms"] / 1000
+        self.age = plan.get("stale_ms", spec["freshness_ms"]) / 1000
         for key in ("errors", "state", "joints"):
             if key in ep:
                 self.outputs[key] = self.create_publisher(
                     JointState if key == "joints" else String, ep[key], 10)
-        if "client" in ep:
+        self.telemetry = Telemetry(self, spec)
+        if spec["sample_hz"]:
+            self.create_timer(1 / spec["sample_hz"], lambda: self.read_sensor(exe, path))
+        elif self.readonly:
+            self.create_subscription(JointState, plan["source"]["topic"],
+                                     self.receive, qos_profile_sensor_data)
+        elif "client" in ep:
             self.upstream = self.create_client(SetBool, ep["client"], callback_group=self.group)
             self.create_subscription(JointState, plan["source"]["topic"],
                                      self.receive, qos_profile_sensor_data)
@@ -132,11 +140,42 @@ class Server(Node):
                                        self.execute, goal_callback=self.goal,
                                        cancel_callback=self.cancel, callback_group=self.group)
 
+    def read_sensor(self, exe, path):
+        # Stateless C reads only. Charge worker startup and the entire read to freshness.
+        stamp = self.get_clock().now().to_msg()
+        try:
+            child = subprocess.run([exe, "__worker", "observe", path, "--allow-native"],
+                                   stdin=subprocess.DEVNULL, capture_output=True,
+                                   timeout=self.age, check=True)
+            data = json.loads(child.stdout)
+            if (data["names"] != self.plan["joints"] or data["unit"] != "rad"
+                    or data["device"] != self.plan["device"]):
+                raise ValueError("sensor definition changed")
+            msg = JointState(name=data["names"], position=data["positions"])
+            msg.header.stamp = stamp
+            self.receive(msg)
+        except (OSError, ValueError, KeyError, TypeError, AssertionError, subprocess.SubprocessError) as exc:
+            self.latest = None
+            self.telemetry.joints(None)
+            detail = {"error": "SENSOR_READ_FAILED", "reason": type(exc).__name__}
+            if isinstance(exc, subprocess.CalledProcessError):
+                detail["raw"] = exc.stderr[:512].decode(errors="replace").strip()
+            if detail != self.last_error:
+                self.error(detail)
+
     def driver_error(self, msg):
         if self.flow["inhibit_start"]:
             with self.driver_gate:
                 self.start_inhibited = True
-        self.error({"source": "driver", "raw": msg.data})
+        detail = {"source": "driver", "raw": msg.data}
+        labels = self.plan["server"]["telemetry"]["labels"]
+        tag, sep, _ = msg.data.partition("]")
+        code = labels.get(tag[1:]) if sep and tag.startswith("[") else None
+        if code is None:
+            code = labels.get("*")
+        if code is not None:
+            detail.update(code=code, error=self.plan["lifecycle"]["errors"][str(code)])
+        self.error(detail)
 
     def error(self, detail):
         self.last_error = detail
@@ -147,6 +186,8 @@ class Server(Node):
         self.sample_time = time.monotonic()
         self.sample_stamp = self.get_clock().now().to_msg()
         self.frame = frame
+        if self.session:
+            self.telemetry.joints(self.sample())
         if frame.get("error") and (frame["event"] != "status" or self.last_error is None):
             self.error(frame)
 
@@ -185,17 +226,22 @@ class Server(Node):
         self.error(self.frame)
 
     def receive(self, msg):
-        self.latest = None
         if len(msg.name) != len(msg.position) or len(set(msg.name)) != len(msg.name):
+            self.latest = None
+            self.telemetry.joints(None)
             self.error({"error": "INVALID_JOINT_FRAME"})
             return
         values = dict(zip(msg.name, msg.position))
         names = self.plan["joints"]
         if not all(n in values and math.isfinite(values[n]) for n in names):
+            self.latest = None
+            self.telemetry.joints(None)
             self.error({"error": "MISSING_OR_INVALID_JOINT"})
             return
         self.latest = (time.monotonic(), JointState(header=msg.header, name=names,
                                                    position=[values[n] for n in names]))
+
+        self.telemetry.joints(self.sample())
 
     def sample(self):
         if self.session:
@@ -216,9 +262,12 @@ class Server(Node):
         return latest[1] if 0 <= delta <= self.age * 1e9 else None
 
     def status(self):
-        return json.dumps(dict(self.frame, busy=self.busy.locked(),
-                               sample_available=self.sample() is not None,
-                               start_inhibited=self.start_inhibited, last_error=self.last_error))
+        available = self.sample() is not None
+        frame = self.frame
+        if self.readonly:
+            frame = {"state": "FRESH" if available else "UNAVAILABLE"}
+        return json.dumps(dict(frame, busy=self.busy.locked(), sample_available=available,
+                               **self.telemetry.snapshot(), last_error=self.last_error))
 
     def publish(self, key):
         msg = String(data=self.status()) if key == "state" else self.sample()
@@ -236,6 +285,8 @@ class Server(Node):
         with self.driver_gate:
             if start and self.start_inhibited:
                 return False, "START_INHIBITED"
+            if start and self.telemetry.missing():
+                return False, "MISSING_START_INPUT"
             future = self.upstream.call_async(SetBool.Request(data=start))
         future.add_done_callback(lambda _: done.set())
         if not done.wait(rule["reply_ms"] / 1000) or future.cancelled():
