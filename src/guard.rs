@@ -46,15 +46,62 @@ struct Status {
     mode: i32,
     age_ms: u32,
 }
-struct Sample {
-    value: f64,
-    count: u32,
+// One outstanding sample per worker process. The SDK echoes an opaque
+// non-reused token. Late replies can never address stack or freed storage.
+struct Pending {
+    next: usize,
+    token: usize,
+    reply: Option<f64>,
 }
+static PENDING: std::sync::Mutex<Pending> = std::sync::Mutex::new(Pending {
+    next: 1,
+    token: 0,
+    reply: None,
+});
+static WAKE: std::sync::Condvar = std::sync::Condvar::new();
 unsafe extern "C" fn collect(context: Handle, value: f64) {
-    // SAFETY: c.callback requires one synchronous, non-retained callback.
-    let sample = unsafe { &mut *context.cast::<Sample>() };
-    sample.value = value;
-    sample.count = sample.count.saturating_add(1);
+    if let Ok(mut p) = PENDING.lock()
+        && p.token != 0
+        && p.token == context as usize
+    {
+        p.reply = Some(if p.reply.is_none() { value } else { f64::NAN });
+        WAKE.notify_one();
+    }
+}
+fn read_callback(read: Callback, handle: Handle, id: u32, ms: Option<u32>) -> (i32, f64) {
+    let mut p = PENDING.lock().unwrap();
+    if p.token != 0 {
+        return (0, f64::NAN);
+    }
+    let token = p.next;
+    let Some(next) = token.checked_add(1) else {
+        return (0, f64::NAN);
+    };
+    *p = Pending {
+        next,
+        token,
+        reply: None,
+    };
+    drop(p);
+    let start = std::time::Instant::now();
+    // SAFETY: a trusted SDK treats the token as opaque and drains all its
+    // threads before close returns. No lock is held across foreign code.
+    let rc = unsafe { read(handle, id, collect, token as Handle) };
+    let mut p = PENDING.lock().unwrap();
+    if let Some(ms) = ms
+        && rc == 0
+    {
+        let limit = std::time::Duration::from_millis(ms.into());
+        let remaining = limit.saturating_sub(start.elapsed());
+        (p, _) = WAKE
+            .wait_timeout_while(p, remaining, |p| p.reply.is_none())
+            .unwrap();
+        if start.elapsed() > limit {
+            p.reply = None;
+        }
+    }
+    p.token = 0;
+    (rc, p.reply.take().unwrap_or(f64::NAN))
 }
 type Callback = unsafe extern "C" fn(Handle, u32, unsafe extern "C" fn(Handle, f64), Handle) -> i32;
 type HandleStatus = unsafe extern "C" fn(Handle, u32, *mut Status) -> i32;
@@ -62,7 +109,12 @@ type ReadChannel = unsafe extern "C" fn(u32, *mut f64) -> i32;
 type ReadStatus = unsafe extern "C" fn(u32, *mut i32, *mut u32) -> i32;
 enum Reader<'a> {
     Plain(Symbol<'a, ReadChannel>, Symbol<'a, ReadStatus>),
-    Managed(SharedHandle, Symbol<'a, Callback>, Symbol<'a, HandleStatus>),
+    Managed(
+        SharedHandle,
+        Option<u32>,
+        Symbol<'a, Callback>,
+        Symbol<'a, HandleStatus>,
+    ),
 }
 enum FeedbackSource<'a> {
     Provider(Symbol<'a, Poll2>),
@@ -103,6 +155,11 @@ impl<'a> Guard<'a> {
                     reader: if let Some(h) = hooks.and_then(|h| h.handle.clone()) {
                         Reader::Managed(
                             h,
+                            device
+                                .interface
+                                .as_ref()
+                                .and_then(|i| i.library.as_ref())
+                                .and_then(|l| l.callback_ms),
                             lib.get::<Callback>(symbol.as_bytes())
                                 .map_err(|e| e.to_string())?,
                             lib.get::<HandleStatus>(fb.symbol.as_bytes())
@@ -201,25 +258,20 @@ impl<'a> Guard<'a> {
                             rc
                         }
                     }
-                    Reader::Managed(h, read, status) => {
+                    Reader::Managed(h, ms, read, status) => {
                         let handle = h.get();
                         if handle.is_null() {
                             return (6, -1, f64::NAN, vec![]);
                         }
-                        let mut sample = Sample {
-                            value: f64::NAN,
-                            count: 0,
-                        };
                         let mut out = Status { mode, age_ms: age };
-                        // SAFETY: the trusted SDK borrows this sample only until read returns.
-                        let rc = unsafe { read(handle, *id, collect, (&raw mut sample).cast()) };
+                        let (rc, sample) = read_callback(**read, handle, *id, *ms);
                         if rc != 0 {
                             rc
                         } else {
-                            if sample.count != 1 {
+                            if !sample.is_finite() {
                                 return (6, -1, f64::NAN, vec![]);
                             }
-                            value = sample.value;
+                            value = sample;
                             let rc = unsafe { status(handle, *id, &mut out) };
                             mode = out.mode;
                             age = out.age_ms;

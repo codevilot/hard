@@ -18,8 +18,17 @@ class Telemetry:
                         for name, path in spec["outputs"].items()}
         for name, field in spec["fields"].items():
             if field["kind"] != "joint":
-                node.create_subscription(SCALARS[field["kind"]], field["source"],
-                                         lambda msg, k=name: self.update(k, float(msg.data)),
+                kind, _, member = field["kind"].partition(".")
+                if member:
+                    from rosidl_runtime_py.utilities import get_message
+                    cls = get_message(kind.replace("/", "/msg/"))
+                    if cls.get_fields_and_field_types().get(member) not in (
+                            "float", "double", "boolean", "int8", "uint8", "int16", "uint16", "int32", "uint32"):
+                        raise ValueError("expected a scalar ROS input field")
+                else:
+                    cls, member = SCALARS[kind], "data"
+                node.create_subscription(cls, field["source"],
+                                         lambda msg, k=name, m=member: self.update(k, float(getattr(msg, m))),
                                          qos_profile_sensor_data)
 
     def update(self, name, value, deadline=None):

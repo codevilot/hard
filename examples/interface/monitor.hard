@@ -1,0 +1,23 @@
+hard 0.0.1
+requires runtime 0.2.5
+
+device monitor {
+    joint elbow
+    joint wrist
+    subscribe sensor_msgs/JointState /bench/raw {
+        qos reliable depth 3
+        on receive update joints
+        on receive publish joints
+        on timeout 500ms raise STALE_STATE
+    }
+    server ros2 {
+        freshness 500ms
+        input sensor_msgs/Temperature /bench/sensor temp field temperature
+        publish sensor_msgs/JointState /bench/joints joints on_receive
+        publish diagnostic_msgs/DiagnosticArray /bench/health diagnostics 10hz
+        publish std_msgs/String /bench/errors errors
+        service std_srvs/Trigger /bench/status {
+            on request respond snapshot
+        }
+    }
+}

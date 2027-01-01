@@ -4,7 +4,6 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import time
@@ -42,7 +41,8 @@ def exercise(tmp, name):
             else Path("examples/telemetry/switch.c")
         )
         subprocess.run(
-            ["cc", "-shared", "-fPIC", src, "-o", tmp / (src.stem + ".so")], check=True
+            ["cc", "-pthread", "-shared", "-fPIC", src, "-o", tmp / (src.stem + ".so")],
+            check=True,
         )
         result = json.loads(subprocess.check_output([cli, "inspect", path]))
         assert not result["missing"] and len(result["required"]) == 7
@@ -101,7 +101,12 @@ def exercise(tmp, name):
         if native:
             assert toggle(True).success
             if name == "handle":
-                until(lambda: read.get_subscription_count() and node.count_publishers(ns + "/joints"))
+                until(
+                    lambda: (
+                        read.get_subscription_count()
+                        and node.count_publishers(ns + "/joints")
+                    )
+                )
                 assert not positions
                 read.publish(Empty())
             until(lambda: positions)

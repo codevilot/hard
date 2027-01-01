@@ -26,6 +26,13 @@ impl Server {
                 path,
                 op @ ("reset" | "cancel" | "status"),
             ] => (*op, *path, None),
+            [
+                "publish",
+                "diagnostic_msgs/DiagnosticArray",
+                path,
+                "diagnostics",
+                hz,
+            ] => ("diagnostics", *path, Some(*hz)),
             ["publish", "std_msgs/String", path, "errors"] => ("errors", *path, None),
             ["publish", "std_msgs/String", path, "state", "on_receive"] => ("state", *path, None),
             [
@@ -70,10 +77,12 @@ impl Server {
         let has = |name: &str| ep.contains_key(name);
         self.telemetry.validate(d, self)?;
         if d.lifecycle.is_none() {
-            if ep
-                .keys()
-                .any(|k| !matches!(k.as_str(), "status" | "joints" | "state" | "errors"))
-                || ep.is_empty() && self.telemetry.outputs.is_empty()
+            if ep.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "status" | "joints" | "state" | "errors" | "diagnostics"
+                )
+            }) || ep.is_empty() && self.telemetry.outputs.is_empty()
             {
                 return Err("observation server requires read-only endpoints");
             }

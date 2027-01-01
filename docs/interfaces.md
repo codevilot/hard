@@ -85,10 +85,9 @@ All functions return int32_t with zero for success. Use one ABI family per libra
 
 The status struct contains int32_t mode followed by uint32_t age_ms.
 Open must return a non-null handle. Close releases it. Invoke the callback
-exactly once synchronously on the caller thread. Retaining the callback
-or context can cause memory corruption. Check the vendor header and lifetime
-contract before loading any trusted library. Symbol lookup cannot verify
-signatures. Arbitrary C++ objects and asynchronous callbacks need a wrapper.
+once synchronously unless the binding declares a deadline. Check the vendor
+header and lifetime contract before loading a trusted library. Symbol lookup
+cannot verify signatures. Arbitrary C++ objects need a wrapper.
 See [sdk.hard](../examples/interface/sdk.hard) for the handle-free family.
 
 ## Reproduce the checks
@@ -106,3 +105,68 @@ HARD_BIN="$PWD/target/debug/hard" python3 tests/interface_ros.py
 The loopback test uses randomized names, a simulated upstream service
 and two temporary libraries. It exercises acceptance, rejection, lost
 acknowledgement, input expiry and power feedback without hardware.
+
+## Watch a start request in 0.2.5
+
+Set `requires runtime 0.2.5`. Insert these lines immediately after
+`require no_fault` in the start procedure and use `inhibit start` on the
+joint timeout.
+
+```hard
+on duplicate reject
+after acceptance require joints within 2500ms
+after acceptance require control_msgs/JointTrajectoryControllerState /arm/controller_state
+```
+
+The controller line is optional and requires declared controller axes.
+The service returns the vendor reply. The asynchronous watch accepts only
+fresh, post-acknowledgement timestamps on the same ROS clock. Controller
+names must match the declared set and all feedback positions must be finite.
+The deadline uses elapsed time. The timer checks at half the configured
+freshness interval, so reporting can lag the deadline by a timer cycle
+plus scheduling delay.
+
+A repeated start reports START_PENDING or ALREADY_STARTED. FEEDBACK_ACTIVE
+means the required streams were observed. Torque, controller ownership
+and motion permission remain separate checks. A missed deadline raises
+STARTUP_TIMEOUT. Losing controller samples while joints continue raises
+CONTROLLER_NOT_READY. These faults latch the start gate. A stop can still
+be forwarded. An unknown vendor reply locks both directions. No request
+is automatically replayed. Reconcile the device before restarting a server.
+The latch and the last 16 diagnostic entries are process-local.
+
+## Monitor a ROS graph
+
+[monitor.hard](../examples/interface/monitor.hard) shows reliable JointState
+input, a scalar Temperature field and diagnostic_msgs/DiagnosticArray.
+Choose reliable or best_effort and a depth from 1 to 100. Keep the offered
+and requested DDS reliability compatible. The input field syntax accepts
+top-level booleans, floats and integers up to 32 bits from installed
+sensor_msgs, geometry_msgs and std_msgs types. The server validates these
+fields with ROS introspection at startup. Field freshness uses receipt time.
+
+The diagnostics_hz parameter accepts integers from 1 to the declared
+diagnostics rate. Thresholds and motion limits stay fixed. The bounded
+FollowJointTrajectory server publishes final measured feedback when a
+successful sample is available. It supports one joint and one point.
+
+Run the integration test with ROS Jazzy and robot_state_publisher installed
+under /opt/ros/jazzy. The test remaps TF and JointState into a random
+namespace and checks the wrist rotation against the example URDF.
+
+```sh
+HARD_MONITOR_ROUNDS=1000 python3 tests/monitor_ros.py
+```
+
+## Asynchronous SDK sample
+
+```hard
+bind position sdk_angle c.callback 7 deg within 50ms
+```
+
+The callback signature is unchanged. Echo the opaque context unchanged
+exactly once. Never dereference it. The worker allows one outstanding read
+and discards replies for expired tokens. The deadline ranges from 1 to
+1000 ms and must be shorter than the freshness limit. A deadline cannot
+interrupt a blocked C function. The SDK must join all callback threads
+before close returns so no thread runs in an unloaded library.

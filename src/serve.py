@@ -86,6 +86,21 @@ class Server(Node):
         self.interface = plan.get("interface", {})
         self.joint_input = self.interface.get("joint_input")
         self.monitored = False
+        self.first_ms = self.interface.get("first_sample_ms")
+        self.first_deadline = None
+        self.accepted_stamp = None
+        self.controller_topic = self.interface.get("controller_input")
+        self.controller_at = None
+        self.active_start = False
+        self.stopping_driver = False
+        self.history = []
+        self.history_lock = threading.Lock()
+        qos = self.interface.get("joint_qos")
+        joint_qos = qos_profile_sensor_data
+        if qos:
+            from rclpy.qos import QoSProfile, ReliabilityPolicy
+            joint_qos = QoSProfile(depth=qos["depth"], reliability=(
+                ReliabilityPolicy.RELIABLE if qos["reliable"] else ReliabilityPolicy.BEST_EFFORT))
         self.ep = ep = plan["server"]["endpoints"]
         self.group = ReentrantCallbackGroup()
         self.busy = threading.Lock()
@@ -117,11 +132,11 @@ class Server(Node):
             self.create_subscription(LaserScan, plan["source"]["topic"], self.scan, qos_profile_sensor_data)
         elif self.readonly:
             self.create_subscription(JointState, plan["source"]["topic"],
-                                     self.receive, qos_profile_sensor_data)
+                                     self.receive, joint_qos)
         elif "client" in ep:
             self.upstream = self.create_client(SetBool, ep["client"], callback_group=self.group)
             self.create_subscription(JointState, plan["source"]["topic"],
-                                     self.receive, qos_profile_sensor_data)
+                                     self.receive, joint_qos)
             self.create_subscription(String, plan["fault_topic"],
                                      self.driver_error, 10)
         else:
@@ -136,6 +151,10 @@ class Server(Node):
             self.create_timer(min(1 / plan["server"]["rates"].get("joints", 20), self.age / 2), self.refresh)
             if request := self.interface.get("native_input"):
                 self.create_subscription(Empty, request["topic"], self.read_position, 1)
+        if self.controller_topic:
+            from control_msgs.msg import JointTrajectoryControllerState
+            self.create_subscription(JointTrajectoryControllerState, self.controller_topic,
+                                     self.receive_controller, qos_profile_sensor_data)
         if self.joint_input:
             self.create_timer(self.age / 2, self.check_joint_timeout)
         for key in ("power", "driver", "reset", "status", "cancel"):
@@ -143,13 +162,44 @@ class Server(Node):
                 self.create_service(SetBool if key in ("driver", "power") else Trigger,
                                     ep[key], self.handler(key), callback_group=self.group)
         for key, rate in plan["server"]["rates"].items():
-            self.create_timer(1.0 / rate, lambda k=key: self.publish(k))
+            if key == "diagnostics":
+                from diagnostic_msgs.msg import DiagnosticArray
+                from rcl_interfaces.msg import IntegerRange, ParameterDescriptor
+                self.diag_pub = self.create_publisher(DiagnosticArray, ep[key], 5)
+                descriptor = ParameterDescriptor(integer_range=[
+                    IntegerRange(from_value=1, to_value=rate, step=1)])
+                self.declare_parameter("diagnostics_hz", rate, descriptor)
+                self.diag_timer = self.create_timer(1.0 / rate, self.diagnostics)
+                self.add_post_set_parameters_callback(self.apply_parameters)
+            else:
+                self.create_timer(1.0 / rate, lambda k=key: self.publish(k))
         if "move" in ep:
             from rclpy.action import ActionServer
             from control_msgs.action import FollowJointTrajectory
             self.action = ActionServer(self, FollowJointTrajectory, ep["move"],
                                        self.execute, goal_callback=self.goal,
                                        cancel_callback=self.cancel, callback_group=self.group)
+
+    def apply_parameters(self, params):
+        for param in params:
+            if param.name == "diagnostics_hz":
+                self.diag_timer.timer_period_ns = 1_000_000_000 // param.value
+
+    def diagnostics(self):
+        from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+        msg = DiagnosticArray()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        s = json.loads(self.status())
+        state = s["state"]
+        level = DiagnosticStatus.OK
+        if state in ("UNKNOWN", "FAULT") or s["start_inhibited"]:
+            level = DiagnosticStatus.ERROR
+        elif not s["sample_available"] or s["active_events"]:
+            level = DiagnosticStatus.WARN
+        fields = ["sample_available", "start_inhibited", "missing_inputs", "active_events", "last_error"]
+        msg.status = [DiagnosticStatus(level=level, name=self.get_name(), hardware_id=self.plan["device"],
+            message=state, values=[KeyValue(key=k, value=json.dumps(s[k])[:512]) for k in fields])]
+        self.diag_pub.publish(msg)
 
     def read_sensor(self, exe, path):
         # Stateless C reads only. Charge worker startup and the entire read to freshness.
@@ -178,6 +228,8 @@ class Server(Node):
         if self.flow["inhibit_start"]:
             with self.driver_gate:
                 self.start_inhibited = True
+                if self.first_ms and self.active_start and not self.uncertain:
+                    self.frame = dict(self.frame, state="FAULT")
         detail = {"source": "driver", "raw": msg.data}
         labels = self.plan["server"]["telemetry"]["labels"]
         tag, sep, _ = msg.data.partition("]")
@@ -189,7 +241,11 @@ class Server(Node):
         self.error(detail)
 
     def error(self, detail):
-        self.last_error = detail
+        with self.history_lock:
+            self.last_error = detail
+            self.history.append(dict(at_ns=self.get_clock().now().nanoseconds,
+                                     detail=json.dumps(detail, ensure_ascii=False)[:512]))
+            del self.history[:-16]
         if "errors" in self.outputs:
             self.outputs["errors"].publish(String(data=json.dumps(detail)))
 
@@ -236,6 +292,9 @@ class Server(Node):
         return True
 
     def lost(self, exc):
+        with self.driver_gate:
+            self.first_deadline = None
+            self.monitored = False
         self.uncertain = True
         self.latest = None
         self.frame = {"state": "UNKNOWN", "error": str(exc)}
@@ -271,19 +330,69 @@ class Server(Node):
         sample = self.sample()
         self.telemetry.joints(sample)
         if self.joint_input and sample is not None:
-            self.monitored = True
+            with self.driver_gate:
+                self.confirm_feedback()
+                self.monitored = not self.stopping_driver
             for key in self.joint_input["publish"]:
                 self.publish(key)
 
+    def receive_controller(self, msg):
+        axes = self.plan["controller_joints"]
+        stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        delta = self.get_clock().now().nanoseconds - stamp
+        with self.driver_gate:
+            if not self.active_start or self.uncertain:
+                return
+            if (stamp <= self.accepted_stamp or not 0 <= delta <= self.age * 1e9
+                    or len(msg.joint_names) != len(axes) or set(msg.joint_names) != set(axes)
+                    or len(msg.feedback.positions) != len(axes)
+                    or not all(math.isfinite(v) for v in msg.feedback.positions)):
+                self.controller_at = None
+                return
+            self.controller_at = time.monotonic() - delta * 1e-9
+            self.confirm_feedback()
+
+    def controller_fresh(self):
+        return not self.controller_topic or (self.controller_at is not None and
+                time.monotonic() - self.controller_at <= self.age)
+
+    def confirm_feedback(self):
+        if (self.first_deadline is None or time.monotonic() >= self.first_deadline
+                or not self.controller_fresh() or self.uncertain):
+            return
+        sample = self.sample()
+        if not sample:
+            return
+        stamp = sample.header.stamp
+        if stamp.sec * 10**9 + stamp.nanosec <= self.accepted_stamp:
+            return
+        self.first_deadline = None
+        if not self.start_inhibited:
+            self.frame = dict(self.frame, state="FEEDBACK_ACTIVE")
+
     def check_joint_timeout(self):
-        # An intentionally idle driver has no first sample. Arm after valid data.
-        if self.monitored and self.sample() is None:
+        if self.uncertain:
+            return
+        with self.driver_gate:
+            if self.first_deadline is not None:
+                if time.monotonic() < self.first_deadline:
+                    return
+                self.first_deadline = None
+                reason = "STARTUP_TIMEOUT"
+            elif self.monitored and self.sample() is None:
+                reason = self.joint_input["error"]
+            elif self.monitored and self.active_start and not self.controller_fresh():
+                reason = "CONTROLLER_NOT_READY"
+            else:
+                return
             self.monitored = False
-            self.telemetry.joints(None)
             if self.joint_input["inhibit_start"]:
-                with self.driver_gate:
-                    self.start_inhibited = True
-            self.error({"error": self.joint_input["error"], "source": self.joint_input["topic"]})
+                self.start_inhibited = True
+                if self.first_ms:
+                    self.frame = dict(self.frame, state="FAULT")
+            source = self.controller_topic if reason == "CONTROLLER_NOT_READY" else self.joint_input["topic"]
+            self.error({"error": reason, "source": source})
+        self.telemetry.joints(None)
 
     def sample(self):
         if self.session:
@@ -315,7 +424,9 @@ class Server(Node):
             frame["channels"] = {"ranges": dict(self.plan["channels"]["ranges"],
                 angle_min_rad=sample.angle_min, angle_increment_rad=sample.angle_increment,
                 values=[v if sample.range_min <= v <= sample.range_max else None for v in sample.ranges])}
-        return json.dumps(dict(frame, busy=self.busy.locked(), sample_available=available,
+        with self.history_lock:
+            history = list(self.history)
+        return json.dumps(dict(frame, error_history=history, busy=self.busy.locked(), sample_available=available,
                                **self.telemetry.snapshot(), last_error=self.last_error))
 
     def publish(self, key):
@@ -339,6 +450,10 @@ class Server(Node):
                 return False, "STATE_MISMATCH"
             if start and self.start_inhibited:
                 return False, "START_INHIBITED"
+            if start and self.stopping_driver and self.sample() is not None:
+                return False, "STOP_UNCONFIRMED"
+            if start and self.active_start:
+                return False, "START_PENDING" if self.first_deadline else "ALREADY_STARTED"
             if start and self.telemetry.missing():
                 return False, "MISSING_START_INPUT"
             future = self.upstream.call_async(SetBool.Request(data=start))
@@ -347,13 +462,23 @@ class Server(Node):
             self.upstream.remove_pending_request(future)
             raise RuntimeError("driver acknowledgement unknown")
         reply = future.result()
-        self.frame = {"state": "ACCEPTED" if reply.success else "REJECTED",
-                      "requested": "start" if start else "stop", "message": reply.message}
-        if procedure:
-            policy = procedure["success" if reply.success else "failure"]
-            self.frame.update(state=policy["state"], procedure=target)
-            if policy["message"] is not None:
-                return reply.success, policy["message"]
+        with self.driver_gate:
+            self.frame = {"state": "ACCEPTED" if reply.success else "REJECTED",
+                          "requested": "start" if start else "stop", "message": reply.message}
+            if procedure:
+                policy = procedure["success" if reply.success else "failure"]
+                self.frame.update(state=policy["state"], procedure=target)
+                if self.first_ms and reply.success:
+                    self.controller_at = None
+                    self.active_start = start
+                    self.stopping_driver = not start
+                    self.monitored = False
+                    self.accepted_stamp = self.get_clock().now().nanoseconds
+                    self.first_deadline = time.monotonic() + self.first_ms / 1000 if start else None
+                    if start and self.start_inhibited:
+                        self.frame["state"] = "FAULT"
+                if policy["message"] is not None:
+                    return reply.success, policy["message"]
         return reply.success, reply.message
 
     def handler(self, key):
@@ -455,6 +580,14 @@ class Server(Node):
                 self.session.send(command)
             frame = self.session.reply(command)
             self.notify(frame)
+            if frame.get("position") is not None and not frame["error"] and handle.is_active:
+                feedback = FollowJointTrajectory.Feedback()
+                feedback.header.stamp = self.get_clock().now().to_msg()
+                feedback.joint_names = t.joint_names
+                feedback.desired = p
+                feedback.actual.positions = [frame["position"]]
+                feedback.error.positions = [p.positions[0] - frame["position"]]
+                handle.publish_feedback(feedback)
             with self.move_lock:
                 self.moving = False
             if (handle.is_cancel_requested and not frame["reconciliation_required"] and

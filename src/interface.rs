@@ -10,12 +10,16 @@ pub struct Interface {
     pub procedures: BTreeMap<String, Procedure>,
     pub library: Option<Library>,
     pub native_input: Option<NativeInput>,
+    pub controller_input: Option<String>,
+    pub first_sample_ms: Option<u32>,
+    pub joint_qos: Option<JointQos>,
     pub joint_input: Option<JointInput>,
     pub fault_input: Option<String>,
     pub triggers: BTreeMap<String, String>,
 }
 #[derive(Debug, Serialize)]
 pub struct Library {
+    pub callback_ms: Option<u32>,
     pub handle: bool,
     pub alias: String,
     pub file: String,
@@ -25,6 +29,11 @@ pub struct Library {
 pub struct NativeInput {
     pub topic: String,
     pub target: String,
+}
+#[derive(Debug, Serialize)]
+pub struct JointQos {
+    pub reliable: bool,
+    pub depth: u32,
 }
 #[derive(Debug, Serialize)]
 pub struct JointInput {
@@ -98,6 +107,40 @@ impl Interface {
         if no_fault {
             b = &b[1..]
         }
+        if let [
+            ["on", "duplicate", "reject"],
+            ["after", "acceptance", "require", "joints", "within", ms],
+            tail @ ..,
+        ] = b
+        {
+            if !no_fault || self.first_sample_ms.is_some() {
+                return Err("startup watch requires a single start procedure");
+            }
+            self.first_sample_ms = Some(
+                ms.strip_suffix("ms")
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| (250..=30000).contains(n))
+                    .ok_or("expected startup deadline 250..30000ms")?,
+            );
+            b = tail;
+            if let [
+                [
+                    "after",
+                    "acceptance",
+                    "require",
+                    "control_msgs/JointTrajectoryControllerState",
+                    path,
+                ],
+                rest @ ..,
+            ] = b
+            {
+                if !crate::ros_name(path) {
+                    return Err("invalid controller input");
+                }
+                self.controller_input = Some(path.to_string());
+                b = rest;
+            }
+        }
         let [
             ["require", "unique", "vendor", wait],
             ["call", "vendor", arg, "once"],
@@ -152,6 +195,7 @@ impl Interface {
         let handle = b
             .iter()
             .any(|row| matches!(*row, ["bind", "connect", _, "c.open"]));
+        let mut callback_ms = None;
         let mut bindings = BTreeMap::new();
         let mut result = Vec::new();
         for row in b {
@@ -169,6 +213,19 @@ impl Interface {
             {
                 return Err("duplicate or invalid SDK binding");
             }
+            let sig = if let ("position", true, ["c.callback", _, _, "within", ms]) =
+                (*role, handle, sig)
+            {
+                callback_ms = Some(
+                    ms.strip_suffix("ms")
+                        .and_then(|s| s.parse().ok())
+                        .filter(|v| (1..=1000).contains(v))
+                        .ok_or("expected callback deadline 1..1000ms")?,
+                );
+                &sig[..3]
+            } else {
+                sig
+            };
             let expected = match (*role, handle) {
                 ("connect", true) => "c.open",
                 ("position", true) => "c.callback",
@@ -199,6 +256,7 @@ impl Interface {
             return Err("library requires position, feedback and five lifecycle hooks");
         }
         self.library = Some(Library {
+            callback_ms,
             handle,
             alias: alias.into(),
             file: file.into(),
@@ -280,6 +338,23 @@ impl Interface {
                 String::new()
             }
             ("device" | "transport", ["subscribe", "sensor_msgs/JointState", path, "{"]) => {
+                let b = if let [
+                    ["qos", mode @ ("reliable" | "best_effort"), "depth", depth],
+                    tail @ ..,
+                ] = b
+                {
+                    self.joint_qos = Some(JointQos {
+                        reliable: *mode == "reliable",
+                        depth: depth
+                            .parse()
+                            .ok()
+                            .filter(|n| (1..=100).contains(n))
+                            .ok_or("expected QoS depth 1..100")?,
+                    });
+                    tail
+                } else {
+                    b
+                };
                 let [
                     ["on", "receive", "update", "joints"],
                     publish @ ..,
@@ -339,6 +414,28 @@ impl Interface {
     }
     fn validate(&self, d: &Device) -> ResultAt<()> {
         let server = d.server.as_ref().ok_or("handlers require server ros2")?;
+        if let Some(ms) = self.library.as_ref().and_then(|l| l.callback_ms)
+            && ms >= d.stale_ms().unwrap_or_default()
+        {
+            return Err("callback deadline must be shorter than freshness");
+        }
+        if self.first_sample_ms.is_some()
+            && !self.joint_input.as_ref().is_some_and(|j| j.inhibit_start)
+        {
+            return Err("startup watch requires a joint timeout with inhibit start");
+        }
+        if let Some(path) = &self.controller_input
+            && (d.controller_joints.is_empty()
+                || server.endpoints.values().any(|k| k == path)
+                || server.telemetry.paths().any(|x| x == path)
+                || self.joint_input.as_ref().is_some_and(|j| &j.topic == path)
+                || d.supervisor.as_ref() == Some(path)
+                || d.fault_topic.as_ref() == Some(path)
+                || d.trajectory()
+                    .is_none_or(|t| &t.motor_topic == path || &t.action == path))
+        {
+            return Err("controller watch requires declared axes and a distinct input");
+        }
         if let Some(j) = &self.joint_input
             && (!matches!(d.source(),crate::Source::Ros{topic} if topic==&j.topic)
                 || Some(j.timeout_ms) != d.stale_ms().or(server.telemetry.freshness_ms)

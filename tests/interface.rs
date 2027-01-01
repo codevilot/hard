@@ -52,6 +52,7 @@ fn inspect_routes_and_reject_invalid_edges() {
         SDK.replace("switch.so", "../switch.so"),
         HANDLE.replace("c.open", "c.command"),
         HANDLE.replace("c.callback", "c.channel"),
+        HANDLE.replace("7 deg", "7 deg within 150ms"),
         HANDLE.replace("bind feedback", "bind invalid"),
     ] {
         assert!(parse(&bad).is_err(), "accepted {bad}");
@@ -71,6 +72,7 @@ fn trace_handle_lifetime_and_invalid_feedback() {
     assert!(
         Command::new("cc")
             .args([
+                "-pthread",
                 "-Wall",
                 "-Wextra",
                 "-Werror",
@@ -84,7 +86,23 @@ fn trace_handle_lifetime_and_invalid_feedback() {
             .unwrap()
             .success()
     );
-    for scenario in ["OK", "NULL", "MISSING", "DUPLICATE", "STALE", "DENY"] {
+    for scenario in [
+        "OK",
+        "NULL",
+        "MISSING",
+        "DUPLICATE",
+        "STALE",
+        "DENY",
+        "ASYNC",
+        "LATE",
+    ] {
+        if matches!(scenario, "ASYNC" | "LATE") {
+            fs::write(
+                dir.join("test.hard"),
+                HANDLE.replace("7 deg", "7 deg within 50ms"),
+            )
+            .unwrap();
+        }
         let mut p = Command::new(env!("CARGO_BIN_EXE_hard"))
             .args(["session", "test.hard", "--allow-native", "--allow-power"])
             .env("BENCH_TRACE", scenario)
@@ -103,7 +121,7 @@ fn trace_handle_lifetime_and_invalid_feedback() {
         let data = String::from_utf8(out.stdout).unwrap();
         let trace = fs::read_to_string(dir.join(scenario)).unwrap();
         match scenario {
-            "OK" => {
+            "OK" | "ASYNC" => {
                 assert_eq!(trace, "open\nenable\ndisable\nclose\n", "{data}");
                 assert!(data.contains("READY"));
             }
@@ -123,4 +141,29 @@ fn trace_handle_lifetime_and_invalid_feedback() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn feedback_watch_requires_an_interlocked_start_and_valid_qos() {
+    let s = RELAY
+        .replace(
+            "require no_fault",
+            "require no_fault\non duplicate reject\nafter acceptance require joints within 2500ms",
+        )
+        .replace(
+            "on receive update joints",
+            "qos reliable depth 3\non receive update joints",
+        );
+    let i = parse(&s).unwrap().interface.unwrap();
+    assert_eq!(i.first_sample_ms, Some(2500));
+    assert!(i.joint_qos.unwrap().reliable);
+    for invalid in [
+        s.replace("2500ms", "0ms"),
+        s.replace("depth 3", "depth 0"),
+        s.replace("reliable", "other"),
+        s.replace("on duplicate reject", ""),
+        s.replace("SAMPLE_EXPIRED inhibit start", "SAMPLE_EXPIRED"),
+    ] {
+        assert!(parse(&invalid).is_err());
+    }
 }

@@ -35,7 +35,7 @@ def move(value, ms):
     point.time_from_start.nanosec = remainder * 1000000
     goal.trajectory.joint_names = ["wrist"]
     goal.trajectory.points = [point]
-    return wait(action.send_goal_async(goal))
+    return wait(action.send_goal_async(goal, feedback_callback=lambda m: feedback.append(m.feedback)))
 
 
 def until(test):
@@ -48,7 +48,7 @@ def until(test):
 rclpy.init()
 node = rclpy.create_node("bench_test")
 action = ActionClient(node, Follow, "/bench/trajectory")
-states, errors, joints = [], [], []
+states, errors, joints, feedback = [], [], [], []
 node.create_subscription(String, "/bench/state", lambda m: states.append(json.loads(m.data)), 10)
 node.create_subscription(String, "/bench/errors", lambda m: errors.append(json.loads(m.data)), 10)
 node.create_subscription(JointState, "/bench/joints", joints.append, 10)
@@ -63,6 +63,9 @@ assert not move(0.005, 100).accepted
 first = move(0.001, 400)
 assert first.accepted
 assert wait(first.get_result_async()).status == GoalStatus.STATUS_SUCCEEDED
+until(lambda: feedback)
+assert feedback[-1].joint_names == ["wrist"]
+assert math.isclose(feedback[-1].actual.positions[0], 0.001)
 until(lambda: math.isclose(joints[-1].position[0], 0.001))
 print("PASS power, state, ordered joints, readiness, bounds, speed, move")
 second = move(0.006, 2000)

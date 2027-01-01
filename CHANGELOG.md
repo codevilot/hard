@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.5
+
+- Watch accepted starts for fresh joint and optional controller feedback. Reject duplicate starts and latch missing feedback until reconciliation.
+- Configure JointState reliability and depth. Read numeric ROS message fields, publish diagnostic arrays and adjust the diagnostic rate within a declared ceiling.
+- Add a bounded error history and final measured feedback to the single-point trajectory server.
+- Support one-shot asynchronous C position callbacks with deadlines and opaque request tokens.
+- Exercise ROS publisher restart, URDF transforms, parameter bounds and native thread teardown in loopback tests.
+
 ## 0.2.4
 
 - Declare SetBool branches, named driver procedures, response messages and timeout locks.

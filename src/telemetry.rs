@@ -92,6 +92,18 @@ impl Telemetry {
                 path,
                 name,
             ] if ros_name(path) => self.field(name, kind, path, 1., 0.)?,
+            ["input", kind, path, name, "field", member]
+                if ros_name(path)
+                    && identifier(member)
+                    && !member.starts_with('_')
+                    && kind.split_once('/').is_some_and(|(pkg, ty)| {
+                        matches!(pkg, "sensor_msgs" | "geometry_msgs" | "std_msgs")
+                            && identifier(ty)
+                            && !ty.starts_with('_')
+                    }) =>
+            {
+                self.field(name, &format!("{kind}.{member}"), path, 1., 0.)?
+            }
             ["publish", "std_msgs/Float64", path, name]
                 if ros_name(path) && identifier(name) && !self.outputs.contains_key(*name) =>
             {
