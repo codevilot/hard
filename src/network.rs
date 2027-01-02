@@ -45,3 +45,28 @@ pub fn receive(source: &Source) -> io::Result<String> {
     };
     String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData.into())
 }
+
+/// Each local TCP client receives one read-only frame from a fresh isolated worker.
+pub fn serve(
+    path: &std::path::Path,
+    device: &hard::Device,
+    server: &hard::SocketServer,
+) -> Result<(), String> {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind(server.listen).map_err(|e| e.to_string())?;
+    let args = [
+        "observe".into(),
+        path.as_os_str().to_owned(),
+        "--allow-native".into(),
+    ];
+    for stream in listener.incoming() {
+        let mut stream = stream.map_err(|e| e.to_string())?;
+        stream
+            .set_write_timeout(Some(TIMEOUT))
+            .map_err(|e| e.to_string())?;
+        let sample = crate::worker::sample(&args, device, device.joints(), device.name())?;
+        let frame = crate::projection(device, &server.publish, &sample)?;
+        let _ = writeln!(stream, "{frame}");
+    }
+    Ok(())
+}

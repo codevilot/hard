@@ -238,6 +238,12 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
         if line.is_some() && event.is_empty() {
             event = "invalid";
         }
+        // "start" never enables power. It waits only for existing readiness.
+        let starting = event == "start" && device.start_ready && state == "DISCONNECTED";
+        let started = Instant::now();
+        if starting {
+            event = "connect";
+        }
         let mut calls = Vec::new();
         let mut invoke = |op| {
             let (ok, details) = hooks.as_ref().unwrap().invoke(op);
@@ -247,7 +253,6 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
         let mut spontaneous = false;
         let previously_faulted = state == "FAULT";
         if hooks.is_some() && state == "DISCONNECTED" && event == "connect" && !linked {
-            let started = Instant::now();
             linked = invoke("connect");
             let late = matches!(device.source(), Source::Channel { .. })
                 && started.elapsed() > Duration::from_millis(device.startup_ms.unwrap().into());
@@ -263,6 +268,24 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
             } else {
                 guard.poll()
             };
+        if starting && state != "FAULT" {
+            let budget = Duration::from_millis(device.startup_ms.unwrap_or(0).into());
+            while code != 0
+                && code != 10
+                && can_connect(code)
+                && faults.is_empty()
+                && started.elapsed() < budget
+            {
+                thread::sleep(
+                    Duration::from_millis(poll_ms.into())
+                        .min(budget.saturating_sub(started.elapsed())),
+                );
+                (code, id, pos, faults) = guard.poll();
+            }
+            if started.elapsed() >= budget && code == 0 {
+                code = 2;
+            }
+        }
         let mut outcome = None;
         if code == 0 && !valid(pos) {
             code = 6
@@ -282,7 +305,22 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
             (Some(id), Some(check)) if code == 0 && !locked => unsafe { check(id) == 1 },
             _ => false,
         };
-        let args: Vec<_> = event.split_ascii_whitespace().collect();
+        let expanded;
+        let mut args: Vec<_> = event.split_ascii_whitespace().collect();
+        if let Some(op) = args.first()
+            && let Some(hard::CapabilityCommand::Session {
+                joint,
+                target,
+                duration_ms,
+            }) = device.capability_command(op)
+        {
+            expanded = match (args.as_slice(), target, duration_ms) {
+                ([_], Some(v), Some(ms)) => format!("move {joint} {v} {ms}"),
+                ([_, value, ms], None, None) => format!("move {joint} {value} {ms}"),
+                _ => "invalid".into(),
+            };
+            args = expanded.split_ascii_whitespace().collect();
+        }
         match args.as_slice() {
             ["disconnect"] => {
                 if linked
@@ -371,7 +409,12 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
                 state = "DISCONNECTED";
             }
             ["connect"] if state == "DISCONNECTED" => {
-                if can_connect(code) && (hooks.is_none() || linked) {
+                if starting && code == 0 && (hooks.is_none() || linked) {
+                    state = "READY"
+                } else if can_connect(code) && (hooks.is_none() || linked) {
+                    if starting {
+                        error = Some(reason(code));
+                    }
                     state = "CONNECTED"
                 } else if linked {
                     failure = Some((reason(code), id));
@@ -498,6 +541,8 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
         if !event.is_empty() {
             let (err, component) = failure.map_or((error, id), |(r, i)| (Some(r), i));
             let verb = match event.split_ascii_whitespace().next() {
+                _ if starting => "start",
+                Some(v) if device.capability_command(v).is_some() => v,
                 Some("disconnect") if event != "disconnect" => "invalid",
                 Some(v) if v.len() <= 32 => v,
                 _ => "invalid",

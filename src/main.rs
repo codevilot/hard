@@ -12,6 +12,7 @@ mod profile;
 mod request;
 mod ros;
 mod session;
+mod trajectory_plan;
 mod worker;
 use hard::{Device, Source};
 use serde_json::json;
@@ -49,7 +50,9 @@ Usage:
   hard check FILE
   hard inspect FILE
   hard session FILE --allow-native [--execute] [--allow-power]
-  hard observe FILE
+  hard plan FILE GROUP < trajectory.json (offline only)
+  hard observe FILE [--capability NAME] [--allow-native | --allow-network]
+  hard serve FILE --allow-native --allow-network  (loopback socket)
   hard observe FILE --allow-network
   hard observe FILE --allow-native
   hard move FILE JOINT TARGET_RAD DURATION_MS --allow-native --execute
@@ -354,6 +357,18 @@ fn run() -> Result<(), String> {
         let path = Path::new(file);
         let text = profile::load(Path::new(path), None)?;
         let device = hard::parse(&text).map_err(|e| e.to_string())?;
+        if let Some(socket) = &device.socket_server {
+            if flags != ["--allow-native", "--allow-network"] {
+                return Err("socket serving requires --allow-native --allow-network".into());
+            }
+            #[cfg(feature = "network")]
+            return network::serve(path, &device, socket);
+            #[cfg(not(feature = "network"))]
+            {
+                let _ = socket;
+                return Err("build HARD with --features network".into());
+            }
+        }
         let server = device.server.as_ref().ok_or("missing server ros2 block")?;
         let native = server.endpoints.contains_key("power");
         let simulated = server.endpoints.contains_key("simulate");
@@ -398,6 +413,18 @@ fn run() -> Result<(), String> {
         #[cfg(not(unix))]
         return Err("ROS server requires Unix".into());
     }
+    let mut selection = None;
+    let simple;
+    let args = if let [mode, file, flag, name, rest @ ..] = args
+        && mode == "observe"
+        && flag == "--capability"
+    {
+        selection = Some(name.to_str().ok_or("invalid capability")?);
+        simple = [&[mode.clone(), file.clone()][..], rest].concat();
+        simple.as_slice()
+    } else {
+        args
+    };
     let mut request = None;
     let (mode, file, allow) = match args {
         [mode, file, joint, target, ms, allow, execute]
@@ -431,6 +458,7 @@ fn run() -> Result<(), String> {
         {
             (mode, file, false)
         }
+        [mode, file, _] if mode == "plan" => (mode, file, false),
         [mode, file]
             if mode == "capabilities"
                 || mode == "check"
@@ -446,6 +474,12 @@ fn run() -> Result<(), String> {
     let path = Path::new(file);
     let text = profile::load(path, None)?;
     let device = hard::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(name) = selection {
+        device.observation(name)?;
+    }
+    if mode == "plan" {
+        return trajectory_plan::run(&device, args[2].to_str().ok_or("invalid group")?);
+    }
     if mode == "driver" {
         return driver::request(&device, args[2].to_str().unwrap());
     }
@@ -522,16 +556,52 @@ fn run() -> Result<(), String> {
                 return Err(format!("not a regular file: {}", target.display()));
             }
             if !child {
-                return worker::run(args, &device, device.joints(), device.name());
+                let sample = worker::sample(args, &device, device.joints(), device.name())?;
+                return print_sample(&device, selection, sample);
             }
             dds::verify_child(&device)?;
             native(&device, &target, request)?
         }
     };
-    println!(
-        "{}",
-        json!({"device":device.name(),"names":device.joints(),"positions":positions,"unit":"rad"})
-    );
+    print_sample(
+        &device,
+        selection,
+        json!({"device":device.name(),"names":device.joints(),"positions":positions,"unit":"rad"}),
+    )
+}
+
+fn projection(
+    device: &Device,
+    name: &str,
+    sample: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let members = &device.observation(name)?.members;
+    let positions = members
+        .iter()
+        .map(|joint| {
+            let i = device
+                .joints()
+                .iter()
+                .position(|j| j == joint)
+                .ok_or("unknown joint")?;
+            sample["positions"][i].as_f64().ok_or("missing position")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({"names":members,"positions":positions}))
+}
+
+fn print_sample(
+    device: &Device,
+    selection: Option<&str>,
+    mut sample: serde_json::Value,
+) -> Result<(), String> {
+    if let Some(name) = selection {
+        let view = projection(device, name, &sample)?;
+        sample["names"] = view["names"].clone();
+        sample["positions"] = view["positions"].clone();
+        sample["capability"] = json!(name);
+    }
+    println!("{sample}");
     Ok(())
 }
 fn main() -> ExitCode {

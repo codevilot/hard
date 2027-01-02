@@ -1,0 +1,22 @@
+hard 0.0.1
+requires runtime 0.3.0
+
+device encoder {
+    capability arm {
+        observe joint_positions
+    }
+
+    observe c.channel encoder.so read_angle 42 7
+    units deg
+    joint wrist
+    joint elbow
+
+    server ros2 {
+        sample 10hz
+        freshness 400ms
+        map angle joint wrist scale 57.29577951308232 offset 0
+        publish std_msgs/Float64 /demo/degrees angle
+        publish sensor_msgs/JointState /demo/positions arm.joint_positions 10hz
+        service std_srvs/Trigger /demo/encoder_status status
+    }
+}

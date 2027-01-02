@@ -16,9 +16,10 @@ name="telemetry_$$_$RANDOM"
 cc -Wall -Wextra -Werror -shared -fPIC examples/telemetry/encoder.c -o "$dir/encoder.so"
 cli=${HARD_BIN:-target/debug/hard}
 cc -Wall -Wextra -Werror -shared -fPIC examples/telemetry/switch.c -o "$dir/switch.so"
-for file in encoder display relay switch; do
+for file in display relay switch; do
     sed "s|/demo/|/$name/|g;s|/backend/|/$name/backend/|g;s|/sim/|/$name/sim/|g" "examples/telemetry/$file.hard" >"$dir/$file.hard"
 done
+sed "s|/demo/|/$name/|g" examples/capabilities/ros2.hard >"$dir/encoder.hard"
 "$cli" inspect "$dir/encoder.hard" >/dev/null
 "$cli" observe "$dir/encoder.hard" --allow-native
 for pair in encoder:native display:ros relay:driver; do

@@ -1,5 +1,7 @@
 # HARD
 
+[Declare capabilities and select a transport](docs/capabilities.md) · [Working examples](examples/capabilities)
+
 [Inspect a robot SDK and verify a read-only draft](docs/sdk.md) · [Assistant skill](skills/hard-sdk/SKILL.md)
 
 [Compose profiles from local files](docs/profiles.md) · [ROS 2 security and console authority](docs/security.md) · [Joint round trips](docs/offline.md#sequential-joint-round-trips-runtime-030)
@@ -102,3 +104,42 @@ The CLI exits after each request. A failed or timed-out motion may already have 
 ## License
 
 HARD is distributed under the [BSD 3-Clause License](LICENSE). Third-party providers and SDKs retain their own licenses.
+
+### Plan a trajectory offline
+
+A capability can declare a complete position trajectory for one controller.
+Use `groups left_arm right_arm` inside another capability to combine previously
+declared, disjoint observation groups. Composite groups inherit planning routes
+only. They never inherit execution permissions.
+
+```hard
+hard 0.0.1
+device bench {
+    observe stdin
+    joint wrist
+    capability arm {
+        members wrist
+        observe joint_positions
+        plan joint_trajectory {
+            via ros2
+            controller /bench/arm
+            interface position
+            mode action
+            partial false
+        }
+    }
+}
+```
+
+Save as `bench.hard` and run the following command.
+
+```sh
+echo '{"joint_names":["wrist"],"points":[{"time_ms":500,"positions":[0.01]}]}' | hard plan bench.hard arm
+```
+
+The planner requires every group member exactly once and strictly increasing
+timestamps. It preserves the supplied units and timestamps and reorders each
+point by joint name. It does no bounds checking, collision checking, dispatch
+or synchronisation. There is no execute flag. A live `command joint_trajectory`
+block requires `partial true` and a matching existing control or supervised
+session route. The underlying single-joint restrictions still apply.

@@ -9,12 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn run(
+pub fn sample(
     args: &[OsString],
     device: &hard::Device,
     expected: &[String],
     name: &str,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
     let mut cmd = Command::new(env::current_exe().map_err(|e| e.to_string())?);
     crate::dds::configure(&mut cmd, device, false)?;
     let mut child = cmd
@@ -71,6 +71,5 @@ pub fn run(
     {
         return Err("invalid native sample".into());
     }
-    println!("{sample}");
-    Ok(())
+    Ok(sample)
 }

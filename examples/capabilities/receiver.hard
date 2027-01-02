@@ -1,0 +1,19 @@
+hard 0.0.1
+requires runtime 0.3.0
+
+device receiver {
+    transport tcp {
+        connect 127.0.0.1:17781 json
+    }
+    joint elbow
+    joint wrist
+
+    capability arm {
+        observe joint_positions
+    }
+
+    capability tool {
+        members wrist
+        observe joint_positions
+    }
+}

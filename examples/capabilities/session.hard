@@ -1,0 +1,61 @@
+hard 0.0.1
+requires runtime 0.3.0
+
+device bench {
+    capability arm {
+        observe joint_positions
+        command joint_trajectory
+    }
+
+    # Memory fixture only. The same simulated axis demonstrates two preset targets.
+    capability gripper {
+        members wrist
+        command open 0.005 2000ms
+        command close 0 2000ms
+    }
+
+    on start {
+        connect
+        await ready
+    }
+    on fault {
+        cancel
+        inhibit motion
+    }
+
+    # hard_abi + hard_read_v1 for standalone observations
+    observe native.v1 bench.so
+    joint wrist
+
+    on connect {
+        call bench_open
+        verify connected
+    }
+    on power_on {
+        require off
+        call bench_enable
+        verify ready
+    }
+    on power_off {
+        require ready
+        call bench_disable
+        verify off
+    }
+    on cancel {
+        call bench_cancel
+    }
+    on disconnect {
+        call bench_close
+    }
+
+    # hard_setup_v2 configures the worker before connect.
+    # hard_poll_v2 checks feedback while idle. hard_move_v2 owns in-flight monitoring.
+    lifecycle supervised 150
+    startup_ms 2500
+    every 10ms poll feedback
+    motion wrist -1 1 0.01 0.01
+    error 10 POWER_OFF
+    error 20 OVERHEAT
+    on signal 20 require reconciliation
+    error -7 SUPPLY_DENIED
+}

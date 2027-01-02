@@ -15,6 +15,7 @@ int32_t hard_setup_v2(uint32_t ms, const char *events, const char *owner) {
 int32_t bench_open(void) {
     if (getenv("BENCH_OPEN_FAIL")) return -2;
     connected = 1;
+    enabled = getenv("BENCH_ALREADY_READY") != NULL;
     return 0;
 }
 int32_t bench_enable(void) {

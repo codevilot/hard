@@ -1,0 +1,18 @@
+hard 0.0.1
+requires runtime 0.3.0
+
+device encoder {
+    observe c.channel encoder.so read_angle 42 7
+    units deg
+    joint wrist
+    joint elbow
+
+    capability arm {
+        observe joint_positions
+    }
+
+    server socket {
+        listen tcp 127.0.0.1:17781
+        publish arm.joint_positions
+    }
+}

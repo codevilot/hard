@@ -33,6 +33,21 @@ pub fn run(device: &Device, args: &[OsString]) -> Result<(), String> {
     if execute && !spec.identity.is_empty() && instance.is_none() {
         return Err("expected --instance DEVICE_ID before --execute".into());
     }
+    let routed;
+    let args = if let [op, joint, target] = args
+        && op.contains('.')
+    {
+        let Some(hard::CapabilityCommand::Ros2 { joints }) = device.capability_command(op) else {
+            return Err("unknown ROS capability command".into());
+        };
+        if !joints.iter().any(|j| j == joint) {
+            return Err("joint outside capability".into());
+        }
+        routed = ["move", *joint, *target];
+        &routed[..]
+    } else {
+        args
+    };
     let mut request = match args {
         [op @ ("start" | "stop")] => {
             json!({"operation":op,"endpoint":spec.service,"effect":if *op=="start"{&spec.start_effect}else{&spec.stop_effect}})

@@ -26,6 +26,8 @@ jobs:
           python3 -m pip install --only-binary=:all: libclang==18.1.1
           cargo +stable build --locked
           sh tests/sdk_review.sh
+          cargo +stable build --locked --features network
+          python3 tests/capabilities.py
       - run: cargo +stable test --locked --features network --test network
       - run: cargo +stable clippy --locked --features urdf --all-targets -- -D warnings
       - run: cargo +stable test --locked --features urdf --bin hard

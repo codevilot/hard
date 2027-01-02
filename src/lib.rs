@@ -5,6 +5,8 @@
 //! assert_eq!(arm.joints(), ["j1", "j2"]);
 //! # Ok::<(), hard::Diagnostic>(())
 //! ```
+mod capability;
+pub use capability::{Capability, Command as CapabilityCommand, SocketServer};
 mod interface;
 pub use interface::Interface;
 mod fault;
@@ -121,6 +123,12 @@ fn motor_id(text: &str) -> Option<u8> {
 /// A validated, ordered joint selection.
 #[derive(Debug, Serialize)]
 pub struct Device {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub capabilities: std::collections::BTreeMap<String, Capability>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub socket_server: Option<SocketServer>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub start_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<Interface>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -210,11 +218,11 @@ impl Device {
 
 /// Parse a single HARD 0.0.1 declaration. Comments start with `#`.
 pub fn parse(text: &str) -> Result<Device, Diagnostic> {
-    interface::compile(text)
+    capability::compile(text)
 }
 fn parse_core(text: &str) -> Result<Device, Diagnostic> {
-    let mut device = None;
     let mut source = None;
+    let mut device = None;
     let mut channels = std::collections::BTreeMap::new();
     let mut joints = Vec::<String>::new();
     let mut expected = Vec::new();
@@ -1008,6 +1016,9 @@ fn parse_core(text: &str) -> Result<Device, Diagnostic> {
         ));
     }
     let result = Device {
+        capabilities: Default::default(),
+        socket_server: None,
+        start_ready: false,
         roundtrip,
         security,
         authority,
