@@ -89,7 +89,7 @@ root = Path(sys.argv[1])
 methods = json.loads((root / "methods.json").read_text())
 assert methods["matched"] == methods["requested"] == 10
 assert not methods["executed"] and not methods["signature_verified"]
-assert [r["role"] for r in methods["example_call_sites"]] == ["factory","connect","status","disconnect"]
+assert [r["role"] for r in methods["example_call_sites"]] == ["factory","connect","status","disconnect","disconnect"]
 lines = json.loads((root / "enums.json").read_text())["error_candidates"]
 assert lines == ["error -10 MissingAddress", "error -11 Timeout"]
 text = (root / "arm.hard").read_text()
@@ -114,3 +114,6 @@ mv "$tmp/incomplete.json" "$tmp/inventory.json"
 reject lifetime --lifetime "$life/review.json"
 grep -q 'missing lifecycle exports' "$tmp/error"
 echo "PASS templates, constructor, ownership, missing destructor, enum and source sites"
+c++ -std=c++17 -Wall -Wextra -Werror -I "$life" "$life/example.cpp" tests/sdk_lifetime.cpp -o "$tmp/lifetime"
+"$tmp/lifetime"
+echo "PASS seven injected failures and seven fresh sessions"

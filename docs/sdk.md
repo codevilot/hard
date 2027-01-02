@@ -87,7 +87,7 @@ and agent performance separate from fixture results.
 | --- | --- | --- |
 | ELF | Constructor sentinel passes. A local stripped ARM64 fixture matched nm and readelf | Add repeatable versioned symbol and cross-target fixtures to CI |
 | C channel | Reject incompatible pointers and replay reordered samples with error injection | Validate a second documented channel SDK with independently labeled units and IDs |
-| C++ | Check four method roles, three result fields, seven exports, two specializations and a string constructor | Verify failure cleanup with a mock session |
+| C++ | Check four method roles, three result fields, seven exports, two specializations and a string constructor | Exercise concurrent owners and overlapping failures |
 | Diagnostics | Reject ambiguous methods, mismatched types, missing fields, missing exports and CPU mismatch | Exercise compiler ABI flags and vendor release mismatches |
 | Assistant | Skill metadata validation and a reproducible offline workflow | Blind-test two assistants on the same held-out SDKs and record unsupported cases |
 | Hardware | No device operations in this workflow | Independently verify lifecycle and telemetry on the intended platform before any operational use |
@@ -139,9 +139,23 @@ runtime and its bridge construction rules are unchanged.
 - A missing symbol produces a nonzero exit even for an inline implementation.
   Review the report before concluding the SDK is incompatible.
 - Optional example sites are sorted by source position. The fixture arm
-  has four sites. Its early return demonstrates why a list of sites cannot
-  establish execution order on every path. The hand has no example sites.
+  has five sites including two mutually exclusive disconnect calls.
+  The hand has no example sites.
 - Explicit error-enum selection yields candidate declarations only. Zero
   is omitted. Aliases with duplicate nonzero values and codes outside
   signed 32-bit range are rejected. Verify that the selected enum actually
   supplies the driver's error channel.
+
+## Session cleanup under failure
+
+The Linux SDK review test links the example to an in-memory fixture. It
+injects a null owner, a factory exception, a rejected connection, a connect
+exception, a false status, a status exception and a disconnect exception.
+Each failure is followed by a fresh independent session. The test checks
+call order, exception propagation, destruction and release of the last owner.
+
+This fixture allows disconnect after a partial connection. It attempts
+disconnect once per connection attempt, skips status on rejection and
+never retries a failing disconnect. Check vendor documentation before
+adopting that policy. Releasing a local object cannot establish that a
+remote device has disconnected.
