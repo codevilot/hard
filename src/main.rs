@@ -1,3 +1,4 @@
+mod camera;
 mod cpp;
 mod dds;
 mod draft;
@@ -40,6 +41,7 @@ Usage:
   hard control FILE move JOINT TARGET_RAD [--instance ID] [--execute]
   hard driver FILE start|stop --execute
   hard capabilities FILE
+  hard camera-plan FILE --profile NAME
   hard expand FILE [--profile NAME]
   hard compile FILE [--profile NAME] [--urdf MODEL]  (build with --features urdf)
   hard inspect-sdk LIBRARY.so
@@ -196,6 +198,17 @@ fn native(device: &Device, path: &Path, request: Option<Request>) -> Result<Vec<
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [mode, file, flag, name] = args.as_slice()
+        && mode == "camera-plan"
+        && flag == "--profile"
+    {
+        let text = profile::load(
+            Path::new(file),
+            Some(name.to_str().ok_or("invalid profile")?),
+        )?;
+        println!("{}", camera::plan(&text)?);
+        return Ok(());
+    }
     if let [mode] = args.as_slice()
         && mode == "schema"
     {

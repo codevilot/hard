@@ -1,0 +1,36 @@
+hard 0.0.1
+
+profile default {
+    requires runtime 0.3.0
+    device cameras {
+        runtime shareio {
+            start on demand
+            stop when idle
+            recovery auto
+        }
+
+        camera high {
+            resolution 672 376
+            fov horizontal 90 fallback native
+            crop none
+            calibration auto
+            fps 30
+            encoder auto
+        }
+        camera wrist_left {
+            resolution 480 270
+            fov native
+            fps 30
+        }
+        camera wrist_right {
+            resolution 480 270
+            fov native
+            fps 30
+        }
+        camera base {
+            resolution native
+            fov native
+            fps 15
+        }
+    }
+}

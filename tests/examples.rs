@@ -8,6 +8,24 @@ fn check_definitions(dir: &Path) -> usize {
         if entry.file_type().unwrap().is_dir() {
             count += check_definitions(&path);
         } else if path.extension().is_some_and(|ext| ext == "hard") {
+            if path.ends_with("camera/robot.hard") {
+                let output = std::process::Command::new(env!("CARGO_BIN_EXE_hard"))
+                    .arg("camera-plan")
+                    .arg(&path)
+                    .args(["--profile", "default"])
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(plan["streams"][0]["width"], 672);
+                assert_eq!(plan["streams"][0]["fallback_native"], true);
+                count += 1;
+                continue;
+            }
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_hard"))
                 .arg("expand")
                 .arg(&path)
