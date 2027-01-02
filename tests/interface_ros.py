@@ -95,13 +95,13 @@ def exercise(tmp, name):
         blocked = node.create_publisher(Bool, ns + "/interlock", 10)
         fault = node.create_publisher(String, ns + "/fault", 10)
         source = node.create_publisher(JointState, ns + "/input", 10)
-        node.create_subscription(
+        state_sub = node.create_subscription(
             String, ns + "/state", lambda m: states.append(json.loads(m.data)), 10
         )
-    node.create_subscription(
+    error_sub = node.create_subscription(
         String, ns + "/errors", lambda m: errors.append(json.loads(m.data)), 10
     )
-    node.create_subscription(
+    joint_sub = node.create_subscription(
         JointState, ns + ("/joints" if native else "/positions"), positions.append, 10
     )
     switch = node.create_client(SetBool, ns + ("/power" if native else "/set"))
@@ -129,6 +129,8 @@ def exercise(tmp, name):
         assert status.wait_for_service(timeout_sec=5) and switch.wait_for_service(
             timeout_sec=5
         )
+        # Volatile on-receive outputs are sent once. Service discovery can finish first.
+        until(lambda: joint_sub.get_publisher_count() and error_sub.get_publisher_count())
         if native:
             assert toggle(True).success
             if name in ("handle", "cpp"):
@@ -149,7 +151,8 @@ def exercise(tmp, name):
             assert toggle(True).message == "MISSING_START_INPUT"
             until(
                 lambda: (
-                    blocked.get_subscription_count()
+                    state_sub.get_publisher_count()
+                    and blocked.get_subscription_count()
                     and source.get_subscription_count()
                     and fault.get_subscription_count()
                 )
