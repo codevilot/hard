@@ -171,7 +171,10 @@ fn feedback_watch_requires_an_interlocked_start_and_valid_qos() {
 #[test]
 fn joint_cadence_is_explicit_and_bounded() {
     let source = include_str!("../examples/interface/monitor.hard");
-    let paced = source.replace("publish joints\n", "publish joints at 20hz\n");
+    let paced = source.replace(
+        "on receive publish joints",
+        "on receive publish joints at 20hz",
+    );
     let input = parse(&paced)
         .unwrap()
         .interface
