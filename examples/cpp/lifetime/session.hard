@@ -1,0 +1,15 @@
+hard 0.0.1
+requires runtime 0.3.0
+
+device bench_session {
+    library sdk "session.so" {
+        cpp header session.hpp
+        cpp class demo::Session<demo::Arm>
+        cpp ownership shared
+        cpp factory create
+        cpp connect connect
+        cpp status connected
+        cpp disconnect disconnect
+        cpp cleanup after_attempt
+    }
+}

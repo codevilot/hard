@@ -117,3 +117,15 @@ echo "PASS templates, constructor, ownership, missing destructor, enum and sourc
 c++ -std=c++17 -Wall -Wextra -Werror -I "$life" "$life/example.cpp" tests/sdk_lifetime.cpp -o "$tmp/lifetime"
 "$tmp/lifetime"
 echo "PASS seven injected failures and seven fresh sessions"
+
+# Use the same HARD source for static lifetime review and the generated bridge.
+cp "$life/session.hard" "$tmp/session.hard"
+cp "$life/session.hpp" "$tmp/session.hpp"
+"$hard" check "$tmp/session.hard" >"$tmp/checked.json"
+"$hard" inspect-sdk "$tmp/session.so" >"$tmp/inventory.json"
+lifetime --lifetime "$tmp/checked.json" >"$tmp/checked-review.json"
+"$hard" build-cpp "$tmp/session.hard"
+"$hard" inspect "$tmp/session.hard"
+printf 'status\ndisconnect\n' | "$hard" connect "$tmp/session.hard" --address memory --allow-native --execute >"$tmp/responses"
+test "$(grep -c '^{"connected":true}$' "$tmp/responses")" -eq 2
+python3 tests/sdk_session.py

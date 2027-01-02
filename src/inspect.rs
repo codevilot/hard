@@ -13,6 +13,12 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
         Source::Scan { .. } => {
             return Err("LaserScan uses a ROS subscription without a native library".into());
         }
+        Source::Connection { plan } => {
+            let file = crate::cpp_runtime::bridge(path, device, plan)?;
+            let report = check_bridge(&file, plan)?;
+            println!("{report}");
+            return Ok(());
+        }
         Source::Stdin => return Err("no library for stdin source".into()),
         Source::Channel {
             library, symbol, ..
@@ -151,14 +157,25 @@ fn needed<Elf: object::read::elf::FileHeader>(
     Ok(names)
 }
 
+fn dependencies(file: &object::File<'_>) -> Result<Vec<String>, String> {
+    match file {
+        object::File::Elf32(f) => needed(f),
+        object::File::Elf64(f) => needed(f),
+        _ => Err("expected ELF".into()),
+    }
+}
+
+pub fn generated(path: &Path) -> Result<bool, String> {
+    let bytes = read_library(path)?;
+    Ok(parse_library(&bytes)?
+        .section_by_name(".hard_plan")
+        .is_some())
+}
+
 pub fn sdk(path: &Path) -> Result<serde_json::Value, String> {
     let bytes = read_library(path)?;
     let file = parse_library(&bytes)?;
-    let dependencies = match &file {
-        object::File::Elf32(f) => needed(f)?,
-        object::File::Elf64(f) => needed(f)?,
-        _ => return Err("expected ELF".into()),
-    };
+    let dependencies = dependencies(&file)?;
     let mut exports = Vec::new();
     let mut budget = 16 * 1024 * 1024usize;
     for sym in file.dynamic_symbols() {
@@ -175,5 +192,43 @@ pub fn sdk(path: &Path) -> Result<serde_json::Value, String> {
     exports.dedup();
     Ok(
         json!({"architecture":format!("{:?}",file.architecture()),"needed":dependencies,"exports":exports,"executed":false,"signature_verified":false}),
+    )
+}
+
+pub fn check_bridge(path: &Path, plan: &hard::Connection) -> Result<serde_json::Value, String> {
+    use object::ObjectSection;
+    let bytes = read_library(path)?;
+    let file = parse_library(&bytes)?;
+    if !dependencies(&file)?.contains(&plan.library) {
+        return Err("expected declared vendor library in bridge DT_NEEDED (check SONAME)".into());
+    }
+    let data = file
+        .section_by_name(".hard_plan")
+        .ok_or("missing HARD bridge definition")?
+        .data()
+        .map_err(|e| e.to_string())?;
+    if data.strip_suffix(&[0]) != Some(serde_json::to_vec(plan).unwrap().as_slice()) {
+        return Err("bridge definition changed, rebuild with hard build-cpp".into());
+    }
+    let mut required = vec![
+        "hard_cpp_open_v1",
+        "hard_cpp_status_v1",
+        "hard_cpp_close_v1",
+    ];
+    let names = required.clone();
+    for sym in file.dynamic_symbols() {
+        if !sym.is_undefined()
+            && sym.is_global()
+            && sym.kind() == object::SymbolKind::Text
+            && let Ok(name) = sym.name()
+        {
+            required.retain(|s| *s != name);
+        }
+    }
+    if !required.is_empty() {
+        return Err(format!("missing bridge exports {required:?}"));
+    }
+    Ok(
+        json!({"library":plan.library,"required":names,"missing":[],"executed":false,"signature_verified":false,"architecture":format!("{:?}",file.architecture())}),
     )
 }

@@ -9,6 +9,8 @@ enum class Error { MissingAddress = -10, Timeout = -11 };
 
 template<class Model>
 class Session {
+    bool valid;
+    bool active = false;
     explicit Session(std::string address);
 public:
     static std::shared_ptr<Session> create(std::string address);

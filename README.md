@@ -2,6 +2,8 @@
 
 [Declare capabilities and select a transport](docs/capabilities.md) · [Working examples](examples/capabilities)
 
+[Manage a C++ SDK connection](docs/connection.md) · [Memory example](examples/cpp/lifetime/session.hard)
+
 [Inspect a robot SDK and verify a read-only draft](docs/sdk.md) · [Assistant skill](skills/hard-sdk/SKILL.md)
 
 [Compose profiles from local files](docs/profiles.md) · [ROS 2 security and console authority](docs/security.md) · [Joint round trips](docs/offline.md#sequential-joint-round-trips-runtime-030)

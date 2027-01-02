@@ -1,5 +1,6 @@
 mod camera;
 mod cpp;
+mod cpp_runtime;
 mod dds;
 mod draft;
 mod driver;
@@ -34,6 +35,8 @@ Usage:
   hard authority FILE --robot ID --address IP --session NAME
   hard serve FILE --allow-native [--allow-power] [--execute]
   hard bridge-cpp FILE
+  hard build-cpp FILE [-I DIR ...]
+  hard connect FILE --address ADDRESS --allow-native --execute
   hard serve FILE --simulate
   hard serve FILE --allow-ros
   hard serve FILE --allow-driver
@@ -208,6 +211,31 @@ fn run() -> Result<(), String> {
         )?;
         println!("{}", camera::plan(&text)?);
         return Ok(());
+    }
+    if let [mode, file, rest @ ..] = args.as_slice()
+        && (mode == "build-cpp" || mode == "connect")
+    {
+        let path = Path::new(file);
+        let device = hard::parse(&profile::load(path, None)?).map_err(|e| e.to_string())?;
+        let Source::Connection { plan } = device.source() else {
+            return Err("expected C++ connection declaration".into());
+        };
+        if mode == "build-cpp" {
+            return cpp_runtime::build(path, &device, plan, rest);
+        }
+        if let [flag, address, allow, execute] = rest
+            && flag == "--address"
+            && allow == "--allow-native"
+            && execute == "--execute"
+        {
+            return cpp_runtime::connect(
+                path,
+                &device,
+                plan,
+                address.to_str().ok_or("expected UTF-8 address")?,
+            );
+        }
+        return Err("expected --address ADDRESS --allow-native --execute".into());
     }
     if let [mode] = args.as_slice()
         && mode == "schema"
@@ -552,6 +580,7 @@ fn run() -> Result<(), String> {
                 | Source::Channel { library, .. }
                 | Source::Buffer { library, .. }
                 | Source::FloatBuffer { library, .. } => Some(library.as_str()),
+                Source::Connection { .. } => return Err("use hard connect for C++ sessions".into()),
                 Source::Scan { .. } => return Err("LaserScan requires serve --allow-ros".into()),
                 Source::Ros { .. } => None,
                 Source::Stdin | Source::Tcp { .. } | Source::Udp { .. } => unreachable!(),

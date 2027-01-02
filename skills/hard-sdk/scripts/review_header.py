@@ -180,6 +180,20 @@ def main():
     host = {"x86_64": "X86_64", "aarch64": "Aarch64"}.get(platform.machine())
     if host is None or host != inventory["architecture"]:
         raise ValueError("header review requires a matching x86_64 or aarch64 host")
+    lifetime = json.loads(opts.lifetime.read_text()) if opts.lifetime else None
+    if (
+        isinstance(lifetime, dict)
+        and lifetime.get("source", {}).get("kind") == "cpp.session"
+    ):
+        mapping = lifetime["source"]["plan"]["cpp"]
+        if Path(mapping["header"]).name != header.name:
+            raise ValueError("header does not match session plan")
+        lifetime = {
+            k: mapping[k]
+            for k in ("ownership", "factory", "connect", "status", "disconnect")
+            if k in mapping
+        }
+        lifetime["types"] = [mapping["class"]]
     if opts.lifetime:
         from review_lifetime import example_sites, review
 
@@ -189,7 +203,7 @@ def main():
             header,
             args,
             set(inventory["exports"]),
-            json.loads(opts.lifetime.read_text()),
+            lifetime,
         )
         result.update(executed=False, signature_verified=False, architecture=host)
         if opts.example:

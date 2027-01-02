@@ -122,8 +122,8 @@ python3 -B "$review" "$@" --error-enum demo::Error
 
 A successful fixture review resolves ten dynamic symbols. Clang parses a
 temporary in-memory translation unit. The helper emits no executable and
-never calls the SDK. Review JSON is development input only. The robot
-runtime and its bridge construction rules are unchanged.
+never calls the SDK. Review JSON is development input only. See the
+[connection guide](connection.md) for the executable HARD profile.
 
 - Supply one to sixteen fully qualified concrete types. A single template
   level with named type arguments is supported. Add prerequisite headers

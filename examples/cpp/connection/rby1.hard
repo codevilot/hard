@@ -1,0 +1,17 @@
+hard 0.0.1
+requires runtime 0.3.0
+
+# Build-only example. Confirm cleanup policy and SDK version before use.
+device rby1 {
+    library sdk "librby1-sdk.so" {
+        cpp include rby1-sdk/model.h
+        cpp header rby1-sdk/robot.h
+        cpp class rb::Robot<rb::y1_model::A>
+        cpp ownership shared
+        cpp factory Create
+        cpp connect Connect
+        cpp status IsConnected
+        cpp disconnect Disconnect
+        cpp cleanup after_success
+    }
+}

@@ -1,0 +1,60 @@
+// Generated connection-only bridge. Build against the reviewed vendor SDK.
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <utility>
+@include@
+#include "@header@"
+
+namespace {
+using Target = @class@;
+using Owner = std::@owner@<Target>;
+static_assert(std::is_nothrow_destructible_v<Target>);
+static_assert(std::is_same_v<decltype(std::declval<Target&>().@connect@()), bool>);
+static_assert(std::is_same_v<decltype(std::declval<Target&>().@status@()), bool>);
+static_assert(std::is_same_v<decltype(std::declval<Target&>().@disconnect@()), void>);
+
+struct Session {
+    Owner owner;
+    bool cleanup = false;
+};
+}
+
+extern "C" {
+// Also inspectable without running library constructors.
+__attribute__((used,section(".hard_plan")))
+static const char definition[] = R"HARD(@plan@)HARD";
+
+int hard_cpp_open_v1(const char *address, void **out) noexcept {
+    if (!address || !*address || !out) return 1;
+    *out = nullptr;
+    try {
+        auto session = std::make_unique<Session>();
+        static_assert(std::is_same_v<decltype(@create@), Owner>);
+        session->owner = @create@;
+        if (!session->owner) return 2;
+        // Transfer ownership before connect. The caller closes even on failure.
+        auto *live = session.release();
+        *out = live;
+        live->cleanup = @after_attempt@;
+        if (!live->owner->@connect@()) return 3;
+        live->cleanup = true;
+        return 0;
+    } catch (...) { return 4; }
+}
+
+int hard_cpp_status_v1(void *handle) noexcept {
+    if (!handle) return 1;
+    try { return static_cast<Session *>(handle)->owner->@status@() ? 0 : 5; }
+    catch (...) { return 4; }
+}
+
+int hard_cpp_close_v1(void *handle) noexcept {
+    std::unique_ptr<Session> session(static_cast<Session *>(handle));
+    if (!session) return 1;
+    try {
+        if (session->cleanup) session->owner->@disconnect@();
+        return 0;
+    } catch (...) { return 6; }
+}
+}

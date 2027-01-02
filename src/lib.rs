@@ -5,6 +5,8 @@
 //! assert_eq!(arm.joints(), ["j1", "j2"]);
 //! # Ok::<(), hard::Diagnostic>(())
 //! ```
+mod connection;
+pub use connection::Connection;
 mod capability;
 pub use capability::{Capability, Command as CapabilityCommand, SocketServer};
 mod interface;
@@ -39,6 +41,8 @@ pub enum Source {
     /// A JSON sample supplied on standard input.
     #[serde(rename = "stdin")]
     Stdin,
+    #[serde(rename = "cpp.session")]
+    Connection { plan: Box<Connection> },
     /// One JSON frame from a TCP server or a local UDP socket.
     #[serde(rename = "tcp")]
     Tcp { connect: std::net::SocketAddr },
@@ -218,10 +222,19 @@ impl Device {
 
 /// Parse a single HARD 0.0.1 declaration. Comments start with `#`.
 pub fn parse(text: &str) -> Result<Device, Diagnostic> {
+    if text.lines().any(|line| {
+        line.split_ascii_whitespace()
+            .take(2)
+            .eq(["cpp", "ownership"])
+    }) {
+        return connection::parse(text);
+    }
     capability::compile(text)
 }
 fn parse_core(text: &str) -> Result<Device, Diagnostic> {
-    let mut source = None;
+    parse_with_source(text, None)
+}
+fn parse_with_source(text: &str, mut source: Option<Source>) -> Result<Device, Diagnostic> {
     let mut device = None;
     let mut channels = std::collections::BTreeMap::new();
     let mut joints = Vec::<String>::new();
@@ -565,7 +578,10 @@ fn parse_core(text: &str) -> Result<Device, Diagnostic> {
                         "LaserScan requires one ranges channel in metres and a server",
                     ));
                 }
-                if joints.is_empty() && channels.is_empty() {
+                if joints.is_empty()
+                    && channels.is_empty()
+                    && !matches!(source, Some(Source::Connection { .. }))
+                {
                     return Err(error("missing joint selection"));
                 }
                 if let Some(rule) = &motion

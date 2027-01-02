@@ -114,3 +114,10 @@ In a separate run, use `--error-enum demo::Error` only for a documented
 error enum. Compare candidate codes with the SDK version, zero convention,
 error namespace and existing HARD errors. Review any mapping before editing.
 Never infer recovery, retries or movement authority from error names.
+
+For a connection-only declaration, the JSON from `hard check FILE` can
+also serve as `--lifetime` input. Use the vendor inventory and supply
+prerequisite model headers with `--include`. Confirm the cleanup policy
+from documentation, especially after a partially failed connection.
+If the policy is unknown, report that gap. Do not build or start a native
+session as part of offline review.
