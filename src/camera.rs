@@ -135,6 +135,8 @@ fn cameras(rows: &[&[&str]]) -> Result<Value, String> {
             .ok_or("unclosed camera")?;
         let mut keys = BTreeSet::new();
         let (mut width, mut height, mut hz, mut quality) = (0u16, 0u16, 15u8, 80u8);
+        let mut stereo = false;
+        let mut factory = false;
         let mut angle = None;
         let mut fallback = false;
         let mut crop = "none";
@@ -145,6 +147,8 @@ fn cameras(rows: &[&[&str]]) -> Result<Value, String> {
             }
             match *row {
                 ["resolution", "native"] | ["fov", "native"] | ["calibration", "auto"] => (),
+                ["projection", "factory"] => factory = true,
+                ["rectification", "stereo"] => stereo = true,
                 ["resolution", w, h] => {
                     width = w.parse().map_err(|_| "invalid width")?;
                     height = h.parse().map_err(|_| "invalid height")?;
@@ -184,12 +188,15 @@ fn cameras(rows: &[&[&str]]) -> Result<Value, String> {
                 _ => return Err(format!("{role}: invalid {}", row.join(" "))),
             }
         }
+        if factory != stereo || (stereo && (width == 0 || keys.contains("fov") || crop != "none")) {
+            return Err("projection factory requires rectification stereo, explicit dimensions, no FOV or center crop".into());
+        }
         if angle.is_some() && crop != "none" {
             return Err("choose horizontal FOV or center crop".into());
         }
         streams.push(
             json!({"role":role,"width":width,"height":height,"hz":hz,"quality":quality,
-            "horizontal_deg":angle,"fallback_native":fallback,"center_crop":crop=="center","encoder":encoder,
+            "stereo":stereo,"horizontal_deg":angle,"fallback_native":fallback,"center_crop":crop=="center","encoder":encoder,
             "topic":format!("/sensors/camera/{role}/rgb/image_rect/compressed")}),
         );
         body = &rest[end + 1..];
@@ -197,9 +204,12 @@ fn cameras(rows: &[&[&str]]) -> Result<Value, String> {
     if streams.is_empty() {
         return Err("missing camera".into());
     }
-    Ok(
-        json!({"schema":"shareio-rectified-v2","format":"ycbcr","runtime":"shareio","streams":streams}),
-    )
+    let version = if streams.iter().any(|r| r["stereo"] == true) {
+        "shareio-rectified-v3"
+    } else {
+        "shareio-rectified-v2"
+    };
+    Ok(json!({"schema":version,"format":"ycbcr","runtime":"shareio","streams":streams}))
 }
 
 #[test]
@@ -208,6 +218,20 @@ fn camera_options() {
     let r = &plan(text).unwrap()["streams"][0];
     assert_eq!(r["horizontal_deg"], 90.);
     assert_eq!(r["width"], 672);
+    let pair = text.replace(
+        "fov horizontal 90",
+        "projection factory\nrectification stereo",
+    );
+    assert_eq!(plan(&pair).unwrap()["schema"], "shareio-rectified-v3");
+    assert_eq!(plan(&pair).unwrap()["streams"][0]["stereo"], true);
+    for bad in [
+        "projection factory",
+        "rectification stereo",
+        "projection factory\nrectification stereo\nfov horizontal 90",
+        "projection factory\nrectification stereo\ncrop center",
+    ] {
+        assert!(plan(&text.replace("fov horizontal 90", bad)).is_err());
+    }
     for bad in [
         "fps 31",
         "fps 0",

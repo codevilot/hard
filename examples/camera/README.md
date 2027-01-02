@@ -44,3 +44,17 @@ gcc -O2 -pthread $(printf ' -I%s' /opt/ros/jazzy/include/*/) ros2/shareio.c \
 Use a private read-only probe directory and writable calibration cache.
 Set SHAREIO_PIXEL_FORMAT=YCBCR and SHAREIO_PROVIDERS to the absolute
 probe directory. See [optional Jetson support](../../ros2/nvjpg.md).
+
+## Optional stereo-derived left view
+
+`target/debug/hard camera-plan examples/camera/robot.hard --profile stereo`
+compiles a v3 plan. In this mode `projection factory` and
+`rectification stereo` go together. Specify the output size and omit FOV
+and center cropping. The provider needs a per-device, per-size stereo
+profile compiled offline. A missing profile blocks that stream. Use the
+default profile for interchangeable cameras.
+
+The output is an already rectified left image with matching CameraInfo
+in a separate ROLE_rectified_optical_frame. Account for the rotation
+between this frame and the physical camera before projecting into the robot
+frame. The bridge does not publish TF, a right image or depth.

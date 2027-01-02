@@ -30,7 +30,7 @@ typedef struct {
   unsigned revision;
   int rate, quality, width, height, out_w, out_h;
   double angle;
-  bool crop, use_nv, fallback;
+  bool crop, use_nv, fallback, stereo;
   char info_topic[160], frame[96];
   rcl_publisher_t image, info;
 } Route;
@@ -175,9 +175,9 @@ static void stream(Route *r, const char *id, double *k) {
   if (view)
     snprintf(extra, sizeof extra,
              ",{\"width\":%d,\"height\":%d,\"horizontal_deg\":%s,\"fallback_"
-             "native\":%s,\"center_crop\":%s}",
+             "native\":%s,\"center_crop\":%s%s}",
              r->out_w, r->out_h, field, r->fallback ? "true" : "false",
-             r->crop ? "true" : "false");
+             r->crop ? "true" : "false", r->stereo ? ",\"stereo\":true" : "");
   int written = snprintf(
       request, sizeof request,
       "{\"%s\":[\"%s\",{\"width\":%d,\"height\":%d,\"fps\":30,\"format\":\"%"
@@ -345,7 +345,8 @@ static void *worker(void *arg) {
 static bool configure(Json *plan, Json *slots) {
   if (!plan || !slots || !str(plan, "schema"))
     return false;
-  view = !strcmp(str(plan, "schema"), "shareio-rectified-v2");
+  bool v3 = !strcmp(str(plan, "schema"), "shareio-rectified-v3");
+  view = v3 || !strcmp(str(plan, "schema"), "shareio-rectified-v2");
   if (!view && strcmp(str(plan, "schema"), "shareio-rectified-v1"))
     return false;
   if (view &&
@@ -367,6 +368,8 @@ static bool configure(Json *plan, Json *slots) {
     r->fallback = json_object_get_boolean(get(p, "fallback_native"));
     r->crop = json_object_get_boolean(get(p, "center_crop"));
     r->angle = json_object_get_double(get(p, "horizontal_deg"));
+    r->stereo = json_object_get_boolean(get(p, "stereo"));
+    if (r->stereo && (!v3 || !r->width || !r->height || r->angle || r->crop || r->fallback)) return false;
     r->use_nv =
         !view || (str(p, "encoder") && !strcmp(str(p, "encoder"), "auto"));
     if (view &&
@@ -400,7 +403,7 @@ static bool configure(Json *plan, Json *slots) {
       if ((key && !strcmp(routes[j].binding, key)) ||
           !strcmp(routes[j].role, r->role))
         return false;
-    snprintf(r->frame, sizeof r->frame, "%s_color_optical_frame", r->role);
+    snprintf(r->frame, sizeof r->frame, r->stereo ? "%s_rectified_optical_frame" : "%s_color_optical_frame", r->role);
     snprintf(r->info_topic, sizeof r->info_topic,
              "/sensors/camera/%s/rgb/camera_info", r->role);
   }
