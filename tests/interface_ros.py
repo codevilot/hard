@@ -163,9 +163,17 @@ def exercise(tmp, name):
             assert res.success and res.message == "Start accepted"
             assert toggle(True).message == "STATE_MISMATCH"
             m = JointState(name=["other", "wrist"], position=[1.0, 0.5])
-            m.header.stamp = node.get_clock().now().to_msg()
-            source.publish(m)
-            until(lambda: states and positions)
+            # Sensor-data QoS is best effort. Stream fresh frames until both
+            # outputs arrive, then stop streaming to exercise expiry.
+            def emit():
+                m.header.stamp = node.get_clock().now().to_msg()
+                source.publish(m)
+
+            stream = node.create_timer(0.025, emit)
+            try:
+                until(lambda: states and positions)
+            finally:
+                node.destroy_timer(stream)
             assert states[-1]["state"] == "STARTING" and list(
                 positions[-1].position
             ) == [0.5]
