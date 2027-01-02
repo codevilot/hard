@@ -11,7 +11,7 @@ import time
 
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor, ExternalShutdownException
+from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor, ExternalShutdownException
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from rclpy.qos import qos_profile_sensor_data
@@ -85,6 +85,9 @@ class Server(Node):
         self.plan = plan
         self.interface = plan.get("interface", {})
         self.joint_input = self.interface.get("joint_input")
+        hz = (self.joint_input or {}).get("joint_output_hz")
+        self.joint_period_ns = 1_000_000_000 // hz if hz else 0
+        self.next_joint_ns = 0
         self.monitored = False
         self.first_ms = self.interface.get("first_sample_ms")
         self.first_deadline = None
@@ -334,6 +337,14 @@ class Server(Node):
                 self.confirm_feedback()
                 self.monitored = not self.stopping_driver
             for key in self.joint_input["publish"]:
+                if key == "joints" and self.joint_period_ns:
+                    # Anchor to the first fresh sample. Skip missed slots, never replay.
+                    now = time.monotonic_ns()
+                    if now < self.next_joint_ns:
+                        continue
+                    due = self.next_joint_ns or now
+                    slots = (now - due) // self.joint_period_ns + 1
+                    self.next_joint_ns = due + slots * self.joint_period_ns
                 self.publish(key)
 
     def receive_controller(self, msg):
@@ -627,7 +638,9 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
     node = Server(exe, path, plan)
-    executor = MultiThreadedExecutor(num_threads=4)
+    # Observation needs no worker handoff. Driver services still require concurrency.
+    executor = (SingleThreadedExecutor() if node.readonly and node.joint_period_ns
+                else MultiThreadedExecutor(num_threads=4))
     executor.add_node(node)
     try:
         while not stopping and rclpy.ok():

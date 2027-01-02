@@ -41,6 +41,8 @@ pub struct JointQos {
 pub struct JointInput {
     pub topic: String,
     pub publish: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint_output_hz: Option<u32>,
     pub timeout_ms: u32,
     pub error: String,
     pub inhibit_start: bool,
@@ -405,9 +407,20 @@ impl Interface {
                     .filter(|v| (25..=5000).contains(v))
                     .ok_or("invalid joint timeout")?;
                 let mut outputs = Vec::new();
+                let mut joint_output_hz = None;
                 for row in publish {
-                    let ["on", "receive", "publish", key @ ("state" | "joints")] = *row else {
-                        return Err("unsupported receive action");
+                    let key = match *row {
+                        ["on", "receive", "publish", key @ ("state" | "joints")] => key,
+                        ["on", "receive", "publish", "joints", "at", hz] => {
+                            joint_output_hz = Some(
+                                hz.strip_suffix("hz")
+                                    .and_then(|s| s.parse::<u32>().ok())
+                                    .filter(|v| (1..=100).contains(v))
+                                    .ok_or("expected joint cadence 1hz..100hz")?,
+                            );
+                            "joints"
+                        }
+                        _ => return Err("unsupported receive action"),
                     };
                     if outputs.iter().any(|k| k == key) {
                         return Err("duplicate receive action");
@@ -417,6 +430,7 @@ impl Interface {
                 self.joint_input = Some(JointInput {
                     topic: path.to_string(),
                     publish: outputs,
+                    joint_output_hz,
                     timeout_ms,
                     error: error.to_string(),
                     inhibit_start: !policy.is_empty(),

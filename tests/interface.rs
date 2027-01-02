@@ -167,3 +167,20 @@ fn feedback_watch_requires_an_interlocked_start_and_valid_qos() {
         assert!(parse(&invalid).is_err());
     }
 }
+
+#[test]
+fn joint_cadence_is_explicit_and_bounded() {
+    let source = include_str!("../examples/interface/monitor.hard");
+    let paced = source.replace("publish joints\n", "publish joints at 20hz\n");
+    let input = parse(&paced)
+        .unwrap()
+        .interface
+        .unwrap()
+        .joint_input
+        .unwrap();
+    assert_eq!(input.joint_output_hz, Some(20));
+    for invalid in ["0hz", "101hz", "20ms", "20", "-1hz"] {
+        assert!(parse(&paced.replace("at 20hz", &format!("at {invalid}"))).is_err());
+    }
+    assert!(parse(&paced.replace("joints on_receive", "joints 20hz")).is_err());
+}

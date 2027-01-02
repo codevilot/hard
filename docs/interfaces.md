@@ -50,6 +50,20 @@ classifies the raw driver text, inhibits starts and publishes errors. Bool,
 Int32 and Float64 inputs can update named fields for threshold rules.
 Use `on_receive` for event-driven outputs or a frequency for periodic ones.
 
+### Sample-driven joint publication
+
+In a JointState subscription, use `on receive publish joints at 20hz`
+with `publish sensor_msgs/JointState /bench/joints joints on_receive`.
+The optional rate accepts 1–100 Hz. Every valid input updates the snapshot.
+The first fresh sample is sent immediately. Subsequent outputs use the
+first fresh sample arriving at or after each monotonic deadline. Missed
+slots are skipped. The rate is an average cadence, not a minimum gap
+between messages. An idle input produces no messages. The source timestamp,
+freshness check and timeout policy still apply.
+
+Omit `at 20hz` to forward every fresh sample. For consumers that require
+a periodic heartbeat even between samples, keep the periodic server output.
+
 ## Direct C library
 
 [handle.hard](../examples/interface/handle.hard) and [handle.c](../examples/interface/handle.c)
