@@ -35,7 +35,7 @@ profile default {
     }
 }
 
-# Opt-in ZED-M left view. Requires a matching offline stereo profile.
+# Opt-in ZED left view. Requires matching factory settings.
 profile stereo {
     requires runtime 0.3.0
     device cameras {

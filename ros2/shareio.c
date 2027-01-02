@@ -164,7 +164,8 @@ static void stream(Route *r, const char *id, double *k) {
   if (fd < 0)
     return;
   char request[512], path[128];
-  bool zed = !strncmp(id, "zedm:", 5);
+  bool zed = !strncmp(id, "zedm:", 5) || !strncmp(id, "zed2:", 5) ||
+             !strncmp(id, "zed2i:", 6);
   r->out_w = r->width ? r->width : (zed ? 1280 : 640);
   r->out_h = r->height ? r->height : (zed ? 720 : 480);
   size_t stride = (size_t)r->out_w * r->out_h * (view ? 3 : 4),

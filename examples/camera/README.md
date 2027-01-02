@@ -50,8 +50,8 @@ probe directory. See [optional Jetson support](../../ros2/nvjpg.md).
 `target/debug/hard camera-plan examples/camera/robot.hard --profile stereo`
 compiles a v3 plan. In this mode `projection factory` and
 `rectification stereo` go together. Specify the output size and omit FOV
-and center cropping. The provider needs a per-device, per-size stereo
-profile compiled offline. A missing profile blocks that stream. Use the
+and center cropping. ShareIO can derive the projection from the matching ZED HD factory
+settings. Older providers require a compiled profile for the device and size. Use the
 default profile for interchangeable cameras.
 
 The output is an already rectified left image with matching CameraInfo
