@@ -41,6 +41,8 @@ Usage:
   hard capabilities FILE
   hard expand FILE [--profile NAME]
   hard compile FILE [--profile NAME] [--urdf MODEL]  (build with --features urdf)
+  hard inspect-sdk LIBRARY.so
+  hard schema
   hard generate EVIDENCE.json
   hard simulate FILE FIXTURES.jsonl
   hard diff OLD NEW
@@ -191,6 +193,18 @@ fn native(device: &Device, path: &Path, request: Option<Request>) -> Result<Vec<
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [mode] = args.as_slice()
+        && mode == "schema"
+    {
+        println!("{}", draft::schema());
+        return Ok(());
+    }
+    if let [mode, file] = args.as_slice()
+        && mode == "inspect-sdk"
+    {
+        println!("{}", inspect::sdk(Path::new(file))?);
+        return Ok(());
+    }
     if let [mode, file, rest @ ..] = args.as_slice()
         && mode == "expand"
     {

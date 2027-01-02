@@ -62,9 +62,28 @@ struct Evidence {
     joints: Vec<(String, u32)>,
     reference: String,
 }
+const CHANNEL_ABI: &str = "int32_t(uint32_t,double*)";
+
+pub fn schema() -> Value {
+    let token = json!({"type":"string","pattern":"^[A-Za-z0-9_.-]+$"});
+    json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "title":"HARD generate evidence for read-only c.channel",
+        "type":"object","additionalProperties":false,
+        "required":["device","library","symbol","abi","units","joints","reference"],
+        "properties":{
+            "device":token,"library":token,"symbol":token,"abi":{"const":CHANNEL_ABI},
+            "units":{"enum":["deg","rad"]},
+            "joints":{"type":"array","minItems":1,"uniqueItems":true,
+                "items":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[token,{"type":"integer","minimum":0,"maximum":u32::MAX}]}},
+            "reference":{"type":"string","minLength":1,"pattern":r"\S"}
+        }
+    })
+}
+
 pub fn generate(data: &str) -> Result<String, String> {
     let e: Evidence = serde_json::from_str(data).map_err(|e| e.to_string())?;
-    if e.abi != "int32_t(uint32_t,double*)"
+    if e.abi != CHANNEL_ABI
         || !matches!(e.units.as_str(), "deg" | "rad")
         || e.reference.trim().is_empty()
         || e.reference.chars().any(char::is_control)

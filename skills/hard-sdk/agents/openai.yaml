@@ -1,0 +1,4 @@
+interface:
+  display_name: "HARD SDK"
+  short_description: "Review robot SDK evidence and test read-only HARD drafts"
+  default_prompt: "Use $hard-sdk to assess this robot SDK and verify a read-only HARD draft offline."

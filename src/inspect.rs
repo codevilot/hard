@@ -64,23 +64,8 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
         required.extend(plan.hooks.values().map(String::as_str));
     }
     let file = crate::ros::provider_path(path, library)?;
-    if file.is_symlink() || !file.is_file() {
-        return Err("missing or symlinked library".into());
-    }
-    const LIMIT: u64 = 256 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    fs::File::open(file)
-        .map_err(|e| e.to_string())?
-        .take(LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > LIMIT {
-        return Err("library exceeds 256 MiB".into());
-    }
-    let elf = object::File::parse(bytes.as_slice()).map_err(|e| e.to_string())?;
-    if elf.kind() != object::ObjectKind::Dynamic {
-        return Err("expected a shared ELF object".into());
-    }
+    let bytes = read_library(&file)?;
+    let elf = parse_library(&bytes)?;
     let mut missing = required.clone();
     for sym in elf.dynamic_symbols() {
         if !sym.is_undefined()
@@ -102,4 +87,93 @@ pub fn inspect(device: &Device, path: &Path) -> Result<(), String> {
     } else {
         Err("missing dynamic function exports".into())
     }
+}
+
+fn read_library(file: &Path) -> Result<Vec<u8>, String> {
+    if file.is_symlink() || !file.is_file() {
+        return Err("missing or symlinked library".into());
+    }
+    const LIMIT: u64 = 256 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(file)
+        .map_err(|e| e.to_string())?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("library exceeds 256 MiB".into());
+    }
+    Ok(bytes)
+}
+
+fn parse_library(bytes: &[u8]) -> Result<object::File<'_>, String> {
+    let elf = object::File::parse(bytes).map_err(|e| e.to_string())?;
+    if elf.kind() != object::ObjectKind::Dynamic {
+        return Err("expected a shared ELF object".into());
+    }
+    Ok(elf)
+}
+
+fn needed<Elf: object::read::elf::FileHeader>(
+    file: &object::read::elf::ElfFile<'_, Elf>,
+) -> Result<Vec<String>, String> {
+    use object::{elf, read::elf::Dyn};
+    let endian = file.endian();
+    let tables = file.elf_section_table();
+    let (entries, index) = tables
+        .dynamic(endian, file.data())
+        .map_err(|e| e.to_string())?
+        .ok_or("missing ELF dynamic section")?;
+    let strings = tables
+        .strings(endian, file.data(), index)
+        .map_err(|e| e.to_string())?;
+    let mut names = Vec::new();
+    for entry in entries {
+        match entry.tag32(endian) {
+            Some(elf::DT_NULL) => break,
+            Some(elf::DT_NEEDED) => {
+                let name = entry.string(endian, strings).map_err(|e| e.to_string())?;
+                if names.len() >= 1024 || name.len() > 4096 {
+                    return Err("excessive ELF dependencies".into());
+                }
+                names.push(
+                    std::str::from_utf8(name)
+                        .map_err(|e| e.to_string())?
+                        .to_owned(),
+                );
+            }
+            Some(elf::DT_FLAGS_1) if entry.d_val(endian).into() & u64::from(elf::DF_1_PIE) != 0 => {
+                return Err("expected a library, found PIE executable".into());
+            }
+            _ => {}
+        }
+    }
+    Ok(names)
+}
+
+pub fn sdk(path: &Path) -> Result<serde_json::Value, String> {
+    let bytes = read_library(path)?;
+    let file = parse_library(&bytes)?;
+    let dependencies = match &file {
+        object::File::Elf32(f) => needed(f)?,
+        object::File::Elf64(f) => needed(f)?,
+        _ => return Err("expected ELF".into()),
+    };
+    let mut exports = Vec::new();
+    let mut budget = 16 * 1024 * 1024usize;
+    for sym in file.dynamic_symbols() {
+        if sym.is_undefined() || !sym.is_global() || sym.kind() != object::SymbolKind::Text {
+            continue;
+        }
+        let name = sym.name().map_err(|e| e.to_string())?;
+        budget = budget
+            .checked_sub(name.len() + 32)
+            .ok_or("excessive export names")?;
+        exports.push(name);
+    }
+    exports.sort_unstable();
+    exports.dedup();
+    Ok(
+        json!({"architecture":format!("{:?}",file.architecture()),"needed":dependencies,"exports":exports,"executed":false,"signature_verified":false}),
+    )
 }

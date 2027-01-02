@@ -1,5 +1,7 @@
 # HARD
 
+[Inspect a robot SDK and verify a read-only draft](docs/sdk.md) · [Assistant skill](skills/hard-sdk/SKILL.md)
+
 [Compose profiles from local files](docs/profiles.md) · [ROS 2 security and console authority](docs/security.md) · [Joint round trips](docs/offline.md#sequential-joint-round-trips-runtime-030)
 
 [Simulate joint trajectories and generate C++ adapters](docs/offline.md)
