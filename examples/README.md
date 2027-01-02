@@ -1,5 +1,7 @@
 # Try HARD without a robot
 
+[Try inverse kinematics, Cartesian paths and whole-body coordination](kinematics/)
+
 Run the commands from the repository root with a stable Rust toolchain. The first example uses a recorded frame and requires no network connection or vendor SDK at runtime.
 
 ```sh

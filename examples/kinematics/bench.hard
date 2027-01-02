@@ -1,0 +1,49 @@
+hard 0.0.1
+requires runtime 0.3.0
+
+device planar_bench {
+    observe stdin
+    joint waist
+    joint left_shoulder
+    joint left_elbow
+    joint right_shoulder
+    joint right_elbow
+
+    capability waist_axis {
+        members waist
+        observe joint_positions
+        plan joint_trajectory {
+            via ros2
+            controller /bench/waist_axis
+            interface position
+            mode action
+            partial false
+        }
+    }
+    capability left {
+        members left_shoulder left_elbow
+        observe joint_positions
+        plan joint_trajectory {
+            via ros2
+            controller /bench/left
+            interface position
+            mode action
+            partial false
+        }
+    }
+    capability right {
+        members right_shoulder right_elbow
+        observe joint_positions
+        plan joint_trajectory {
+            via ros2
+            controller /bench/right
+            interface position
+            mode action
+            partial false
+        }
+    }
+    capability body {
+        groups waist_axis left right
+        observe joint_positions
+    }
+}
