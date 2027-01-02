@@ -36,12 +36,34 @@ For templates with model directives, build with the urdf feature and use
 checks run after expansion. The Rust library's pure parse function accepts
 the resulting standalone document and does no file I/O.
 
+## Sharing declarations inside one file
+
+Use a top-level definition for repeated configuration. It may appear before
+or after the profiles that use it. Expansion preserves declaration order at
+the insertion site. Inline references never read a file.
+
+```hard
+hard 0.0.1
+
+define arm {
+    joint elbow
+    joint wrist
+}
+
+profile default {
+    device bench {
+        observe stdin
+        ...arm
+    }
+}
+```
+
 ## Resolution rules
 
 - Declare exactly one default profile and give each additional profile a unique name.
-- Use a single spread per line with the literal path `parts/NAME.inc` beside the
+- Use a single spread per line with `...NAME` or the literal path `parts/NAME.inc` beside the
   entry file. Names contain 1–64 ASCII letters, digits or underscores.
-- Each selected profile can reference up to 32 distinct parts once each.
+- Each selected profile can reference up to 32 distinct parts once each. Inline and external parts share this limit and cannot use the same name in a profile.
   The entry, individual parts and expanded document each have a 64 KiB limit.
 - Parts may contain complete nested blocks. They cannot close the enclosing
   block, include another file or declare a profile. Symbolic links at the parts

@@ -66,3 +66,29 @@ fn reject_unsafe_parts_and_invalid_profiles() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn inline_definitions_are_local_and_nonrecursive() {
+    let file = std::env::temp_dir().join(format!("inline-{}.hard", std::process::id()));
+    let spec = "hard 0.0.1\ndefine arm {\njoint wrist\n}\nprofile default {\ndevice bench {\nobserve stdin\n...arm\n}\n}\n";
+    fs::write(&file, spec).unwrap();
+    let out = expand(&file, "default");
+    assert!(out.status.success());
+    assert_eq!(
+        hard::parse(std::str::from_utf8(&out.stdout).unwrap())
+            .unwrap()
+            .joints(),
+        ["wrist"]
+    );
+    for invalid in [
+        spec.replace("...arm", "...unknown"),
+        spec.replace("...arm", "...arm\n...arm"),
+        spec.replace("joint wrist", "...arm"),
+        spec.replace("joint wrist", "joint wrist\n}\ndefine arm {\njoint other"),
+        spec.replace("joint wrist", ""),
+    ] {
+        fs::write(&file, invalid).unwrap();
+        assert!(!expand(&file, "default").status.success());
+    }
+    fs::remove_file(file).unwrap();
+}

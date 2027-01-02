@@ -23,7 +23,7 @@ pub fn load(path: &Path, profile: Option<&str>) -> Result<String, String> {
     if !lines
         .clone()
         .next()
-        .is_some_and(|s| s.split_whitespace().next() == Some("profile"))
+        .is_some_and(|s| matches!(s.split_whitespace().next(), Some("profile" | "define")))
     {
         if profile.is_some() {
             return Err("expected a profile document".into());
@@ -34,12 +34,18 @@ pub fn load(path: &Path, profile: Option<&str>) -> Result<String, String> {
         return Err("expected hard 0.0.1".into());
     }
     let mut profiles = BTreeMap::new();
+    let mut definitions = BTreeMap::new();
     while let Some(header) = lines.next() {
-        let name = header
-            .strip_prefix("profile ")
-            .and_then(|s| s.strip_suffix(" {"))
+        let (kind, rest) = header.split_once(' ').ok_or("expected profile or define")?;
+        let blocks = match kind {
+            "define" => &mut definitions,
+            "profile" => &mut profiles,
+            _ => return Err("expected profile or define".into()),
+        };
+        let name = rest
+            .strip_suffix(" {")
             .filter(|s| identifier(s))
-            .ok_or("expected profile NAME {")?;
+            .ok_or("expected profile NAME { or define NAME {")?;
         let mut body = Vec::new();
         let mut depth = 1;
         for line in lines.by_ref() {
@@ -52,10 +58,16 @@ pub fn load(path: &Path, profile: Option<&str>) -> Result<String, String> {
                     break;
                 }
             }
+            if line.starts_with("define ")
+                || line.starts_with("profile ")
+                || (kind == "define" && line.starts_with("..."))
+            {
+                return Err("nested declarations and recursive spreads are disabled".into());
+            }
             body.push(line);
         }
-        if depth != 0 || body.is_empty() || profiles.insert(name, body).is_some() {
-            return Err(format!("unclosed, empty or duplicate profile {name}"));
+        if depth != 0 || body.is_empty() || blocks.insert(name, body).is_some() {
+            return Err(format!("unclosed, empty or duplicate {kind} {name}"));
         }
     }
     if !profiles.contains_key("default") {
@@ -69,7 +81,18 @@ pub fn load(path: &Path, profile: Option<&str>) -> Result<String, String> {
     let mut output = String::from("hard 0.0.1\n");
     let mut seen = std::collections::BTreeSet::new();
     for &line in body {
-        if line.starts_with("...") {
+        if let Some(key) = line.strip_prefix("...").filter(|key| identifier(key)) {
+            if !seen.insert(key) || seen.len() > 32 {
+                return Err("duplicate or excessive profile parts".into());
+            }
+            for row in definitions
+                .get(key)
+                .ok_or_else(|| format!("unknown definition {key}"))?
+            {
+                output.push_str(row);
+                output.push('\n');
+            }
+        } else if line.starts_with("...") {
             let part = line
                 .strip_prefix("...[\"parts/")
                 .and_then(|v| v.strip_suffix(".inc\"]"))
@@ -85,7 +108,10 @@ pub fn load(path: &Path, profile: Option<&str>) -> Result<String, String> {
             let text = read(&file)?;
             let mut depth = 0;
             for row in text.lines().map(code).filter(|s| !s.is_empty()) {
-                if row.starts_with("...") || row.starts_with("profile ") {
+                if row.starts_with("define ")
+                    || row.starts_with("...")
+                    || row.starts_with("profile ")
+                {
                     return Err("nested profile expansion is disabled".into());
                 }
                 if row.ends_with(" {") {
