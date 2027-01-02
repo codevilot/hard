@@ -1,0 +1,17 @@
+hard 0.0.1
+requires runtime 0.3.0
+
+device paired_bench {
+    observe stdin
+    joint left
+    joint right
+
+    test joint_roundtrip {
+        # group, name, initial, lower, upper (rad), velocity (rad/s)
+        axis left_arm left 0.1 0 1 0.5
+        axis right_arm right 0 -1 0 0.5
+        step_deg 0.25
+        duration_ms 300
+        tolerance_deg 0.01
+    }
+}

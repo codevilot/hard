@@ -160,6 +160,40 @@ fn resolve(text: &str, xml: &str) -> Result<String, String> {
                 }
                 continue;
             }
+            ["axes", "from", "groups", ids @ ..] if !ids.is_empty() => {
+                for id in ids {
+                    for joint in groups
+                        .get(id)
+                        .ok_or_else(|| format!("unknown group {id}"))?
+                    {
+                        let n = angular[joint];
+                        if attr(n, "type")? != "revolute" {
+                            return Err(format!("expected bounded revolute axis {joint}"));
+                        }
+                        let limit = child(n, "limit")?;
+                        let mut bounds = [0.; 3];
+                        for (b, key) in bounds.iter_mut().zip(["lower", "upper", "velocity"]) {
+                            *b = attr(limit, key)?
+                                .parse::<f64>()
+                                .ok()
+                                .filter(|v| v.is_finite())
+                                .ok_or_else(|| format!("invalid {key} for {joint}"))?;
+                        }
+                        let [lo, hi, v] = bounds;
+                        if lo >= hi || v <= 0. {
+                            return Err(format!("invalid limits for {joint}"));
+                        }
+                        let initial = 0.0_f64.clamp(lo, hi);
+                        output.push_str(&format!(
+                            "        axis {id} {joint} {initial} {lo} {hi} {v}\n"
+                        ));
+                        if output.len() > 65536 {
+                            return Err("compiled definition too large".into());
+                        }
+                    }
+                }
+                continue;
+            }
             ["joints", "from", "model"] => selected.extend_from_slice(&order),
             ["observe", "groups", ids @ ..] if !ids.is_empty() => {
                 for id in ids {
@@ -224,6 +258,26 @@ fn resolve(text: &str, xml: &str) -> Result<String, String> {
     {
         return Err("positional SDKs require explicit joint order".into());
     }
+    if let Some(test) = &d.roundtrip {
+        for a in &test.axes {
+            let n = angular[a.joint.as_str()];
+            let limit = child(n, "limit")?;
+            let bound = |key| {
+                attr(limit, key)?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| format!("invalid {key} for {}", a.joint))
+            };
+            if attr(n, "type")? != "revolute"
+                || a.lower < bound("lower")?
+                || a.upper > bound("upper")?
+                || a.velocity > bound("velocity")?
+            {
+                return Err(format!("roundtrip exceeds URDF limit on {}", a.joint));
+            }
+        }
+    }
     if let Some(m) = d.motion() {
         let n = angular[m.joint.as_str()];
         let limit = child(n, "limit")?;
@@ -244,10 +298,17 @@ fn resolve(text: &str, xml: &str) -> Result<String, String> {
     Ok(output)
 }
 pub fn compile(args: &[OsString]) -> Result<(), String> {
-    let (file, override_path) = match args {
-        [file] => (file, None),
-        [file, flag, p] if flag == "--urdf" => (file, Some(Path::new(p))),
-        _ => return Err("expected compile FILE [--urdf MODEL]".into()),
+    let (file, options) = args.split_first().ok_or("expected compile FILE")?;
+    let (profile, options) = match options {
+        [flag, name, rest @ ..] if flag == "--profile" => {
+            (Some(name.to_str().ok_or("invalid profile")?), rest)
+        }
+        rest => (None, rest),
+    };
+    let override_path = match options {
+        [] => None,
+        [flag, p] if flag == "--urdf" => Some(Path::new(p)),
+        _ => return Err("expected compile FILE [--profile NAME] [--urdf MODEL]".into()),
     };
     let read = |p: &Path, n| {
         super::bounded(
@@ -256,7 +317,7 @@ pub fn compile(args: &[OsString]) -> Result<(), String> {
         )
     };
     let file = Path::new(file);
-    let text = read(file, 65536)?;
+    let text = super::profile::load(file, profile)?;
     let mut model = None;
     for line in text.lines() {
         let t = line

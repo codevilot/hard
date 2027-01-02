@@ -1,5 +1,9 @@
 # HARD 0.0.1 reference
 
+See [profile selection and local file expansion](profiles.md) for the 0.3.0 CLI.
+
+[Review ROS 2 security and console authority](security.md) · runtime 0.3.0
+
 See [trajectory simulation and C++ SDK mappings](offline.md) for runtime 0.2.6.
 
 See [typed handlers and SDK bindings](interfaces.md) for runtimes 0.2.4 and 0.2.5.

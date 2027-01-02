@@ -1,4 +1,5 @@
 mod cpp;
+mod dds;
 mod draft;
 mod driver;
 mod guard;
@@ -7,6 +8,7 @@ mod inspect;
 mod model;
 #[cfg(feature = "network")]
 mod network;
+mod profile;
 mod request;
 mod ros;
 mod session;
@@ -25,6 +27,9 @@ use std::{
 const HELP: &str = "HARD — Hardware Abstraction Runtime Definition
 
 Usage:
+  hard test FILE --simulate
+  hard policy FILE
+  hard authority FILE --robot ID --address IP --session NAME
   hard serve FILE --allow-native [--allow-power] [--execute]
   hard bridge-cpp FILE
   hard serve FILE --simulate
@@ -34,7 +39,8 @@ Usage:
   hard control FILE move JOINT TARGET_RAD [--instance ID] [--execute]
   hard driver FILE start|stop --execute
   hard capabilities FILE
-  hard compile FILE [--urdf MODEL]  (build with --features urdf)
+  hard expand FILE [--profile NAME]
+  hard compile FILE [--profile NAME] [--urdf MODEL]  (build with --features urdf)
   hard generate EVIDENCE.json
   hard simulate FILE FIXTURES.jsonl
   hard diff OLD NEW
@@ -185,6 +191,19 @@ fn native(device: &Device, path: &Path, request: Option<Request>) -> Result<Vec<
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [mode, file, rest @ ..] = args.as_slice()
+        && mode == "expand"
+    {
+        let profile = match rest {
+            [] => None,
+            [flag, name] if flag == "--profile" => Some(name.to_str().ok_or("invalid profile")?),
+            _ => return Err("expected expand FILE [--profile NAME]".into()),
+        };
+        let text = profile::load(Path::new(file), profile)?;
+        hard::parse(&text).map_err(|e| e.to_string())?;
+        print!("{text}");
+        return Ok(());
+    }
     #[cfg(feature = "urdf")]
     if args.first().is_some_and(|a| a == "compile") {
         return model::compile(&args[1..]);
@@ -199,10 +218,60 @@ fn run() -> Result<(), String> {
     if let [mode, file] = args.as_slice()
         && mode == "bridge-cpp"
     {
-        let text = bounded(fs::File::open(file).map_err(|e| e.to_string())?, 65536)?;
+        let text = profile::load(Path::new(file), None)?;
         let device = hard::parse(&text).map_err(|e| e.to_string())?;
         print!("{}", cpp::generate(&device)?);
         return Ok(());
+    }
+    if let [mode, file, rest @ ..] = args.as_slice()
+        && (mode == "authority" || mode == "policy")
+    {
+        let text = profile::load(Path::new(file), None)?;
+        let device = hard::parse(&text).map_err(|e| e.to_string())?;
+        if mode == "policy" && rest.is_empty() {
+            println!("{}", dds::policy(&device)?);
+            return Ok(());
+        }
+        if mode != "authority" || device.authority.is_none() {
+            return Err("expected authority block".into());
+        }
+        let mut cmd = std::process::Command::new("/usr/bin/python3");
+        dds::configure(&mut cmd, &device, true)?;
+        cmd.args(["-c", include_str!("authority.py")])
+            .arg(json!(device).to_string())
+            .args(rest);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            return Err(cmd.exec().to_string());
+        }
+        #[cfg(not(unix))]
+        return Err("console authority requires Unix".into());
+    }
+    if let [mode, file, flag] = args.as_slice()
+        && mode == "test"
+        && flag == "--simulate"
+    {
+        let text = profile::load(Path::new(file), None)?;
+        let device = hard::parse(&text).map_err(|e| e.to_string())?;
+        if device.roundtrip.is_none() {
+            return Err("missing test joint_roundtrip".into());
+        }
+        let mut cmd = std::process::Command::new("/usr/bin/python3");
+        cmd.arg("-c")
+            .arg(concat!(
+                include_str!("simulator.py"),
+                "\n",
+                include_str!("roundtrip.py")
+            ))
+            .arg(json!(device).to_string());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            return Err(cmd.exec().to_string());
+        }
+        #[cfg(not(unix))]
+        return Err("simulation requires Unix".into());
     }
     let child = args.first().is_some_and(|arg| arg == "__worker");
     let args = if child { &args[1..] } else { &args[..] };
@@ -210,7 +279,7 @@ fn run() -> Result<(), String> {
         && (mode == "simulate" || mode == "diff")
     {
         let read = |p: &std::ffi::OsString| -> Result<Device, String> {
-            let text = bounded(fs::File::open(p).map_err(|e| e.to_string())?, 65536)?;
+            let text = profile::load(Path::new(p), None)?;
             hard::parse(&text).map_err(|e| e.to_string())
         };
         if mode == "simulate" {
@@ -235,7 +304,7 @@ fn run() -> Result<(), String> {
         && mode == "control"
         && !child
     {
-        let text = bounded(fs::File::open(file).map_err(|e| e.to_string())?, 65536)?;
+        let text = profile::load(Path::new(file), None)?;
         let device = hard::parse(&text).map_err(|e| e.to_string())?;
         return request::run(&device, rest);
     }
@@ -248,7 +317,7 @@ fn run() -> Result<(), String> {
                 && (rest.len() == 1 || (rest.len() == 2 && rest[1] == "--allow-power"))))
     {
         let path = Path::new(file);
-        let text = bounded(fs::File::open(path).map_err(|e| e.to_string())?, 65536)?;
+        let text = profile::load(Path::new(path), None)?;
         let device = hard::parse(&text).map_err(|e| e.to_string())?;
         if device.stale_ms().is_none() {
             return Err("session requires lifecycle supervised".into());
@@ -256,6 +325,7 @@ fn run() -> Result<(), String> {
         return if mode == "session" {
             session::run(&device, args)
         } else {
+            dds::verify_child(&device)?;
             session::backend(
                 &device,
                 path,
@@ -268,7 +338,7 @@ fn run() -> Result<(), String> {
         && mode == "serve"
     {
         let path = Path::new(file);
-        let text = bounded(fs::File::open(path).map_err(|e| e.to_string())?, 65536)?;
+        let text = profile::load(Path::new(path), None)?;
         let device = hard::parse(&text).map_err(|e| e.to_string())?;
         let server = device.server.as_ref().ok_or("missing server ros2 block")?;
         let native = server.endpoints.contains_key("power");
@@ -292,9 +362,14 @@ fn run() -> Result<(), String> {
             return Err("explicit permissions required for declared server".into());
         }
         let mut cmd = std::process::Command::new("/usr/bin/python3");
+        crate::dds::configure(&mut cmd, &device, false)?;
         cmd.arg("-c")
             .arg(if simulated {
-                include_str!("simulation.py")
+                concat!(
+                    include_str!("simulator.py"),
+                    "\n",
+                    include_str!("simulation.py")
+                )
             } else {
                 concat!(include_str!("telemetry.py"), "\n", include_str!("serve.py"))
             })
@@ -355,10 +430,7 @@ fn run() -> Result<(), String> {
         _ => return Err(HELP.into()),
     };
     let path = Path::new(file);
-    let text = fs::File::open(path)
-        .map_err(|e| e.to_string())
-        .and_then(|f| bounded(f, 65536))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = profile::load(path, None)?;
     let device = hard::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if mode == "driver" {
         return driver::request(&device, args[2].to_str().unwrap());
@@ -436,8 +508,9 @@ fn run() -> Result<(), String> {
                 return Err(format!("not a regular file: {}", target.display()));
             }
             if !child {
-                return worker::run(args, device.joints(), device.name());
+                return worker::run(args, &device, device.joints(), device.name());
             }
+            dds::verify_child(&device)?;
             native(&device, &target, request)?
         }
     };

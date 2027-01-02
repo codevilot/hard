@@ -155,7 +155,8 @@ int classify(const std::string &text) {
 
 struct Monitor {
     rclcpp::Node::SharedPtr node = std::make_shared<rclcpp::Node>(
-        session_name());
+        session_name(),rclcpp::NodeOptions().start_parameter_services(false)
+          .append_parameter_override("start_type_description_service",false));
     rclcpp::executors::SingleThreadedExecutor exec;
     rclcpp_action::Client<Follow>::SharedPtr client;
     rclcpp::Subscription<Dxl>::SharedPtr motor;
@@ -411,6 +412,16 @@ struct Monitor {
 std::unique_ptr<Monitor> monitor;
 }
 
+// Release endpoints and the DDS participant before reporting disconnect.
+// Static destruction can otherwise race middleware security plugin teardown.
+extern "C" int32_t hard_ros_shutdown_v1() {
+    try {
+        monitor.reset();
+        if (rclcpp::ok()) rclcpp::shutdown();
+        return 0;
+    } catch (...) {return 16;}
+}
+
 // Only the current session's fresh, matching supervisor may attest a reset.
 extern "C" int32_t hard_ros_reset_v1(uint64_t ticket) {
     if (!monitor || !ticket) return 0;
@@ -468,7 +479,8 @@ int32_t hard_poll_v2(uint32_t ms,hard_report *report) {
         }
         monitor->notices.clear();
         return code;
-    } catch (...) {return 16;}
+    } catch (const std::exception &e) {fprintf(stderr,"ROS session: %s\n",e.what());return 16;}
+    catch (...) {return 16;}
 }
 
 int32_t hard_move_v2(const char *name,double expected,double target,uint32_t ms) {

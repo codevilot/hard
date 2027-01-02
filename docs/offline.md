@@ -75,3 +75,33 @@ and reconnects before an explicit new request. No host ports are published.
 This checks a virtual link outage independently of the ROS discovery test.
 
 To repeat the ROS monitor checks, see [interfaces](interfaces.md).
+
+## Sequential joint round trips (runtime 0.3.0)
+
+With a ROS 2 Python environment including control_msgs, run the
+[two-controller example](../examples/simulation/roundtrip.hard).
+
+```sh
+hard test examples/simulation/roundtrip.hard --simulate
+```
+
+A `test joint_roundtrip` block uses one `axis GROUP JOINT INITIAL LOWER UPPER VELOCITY`
+per observed joint, in order. Axis positions are radians and velocity is rad/s.
+The URDF compiler also expands `axes from groups GROUP ...` inside this block.
+It selects independent bounded revolute joints and starts them at zero clamped
+to their limits. The compiler checks hand-written bounds against the URDF too.
+
+The test requires a positive step_deg up to 0.5, duration_ms of 100 to 5000
+per leg, and a positive tolerance_deg below half the step. Peak cubic speed
+must fit the velocity bound. Each group gets a separate simulated action
+server on a randomized local name. Only one joint changes at a time. If the
+positive step exceeds the upper limit the runner tries the negative direction.
+A failed leg stops the test. The JSON result includes measured simulated angles,
+feedback counts and absolute return errors. No hardware endpoint, controller
+service or live execution flag is supported.
+
+For a finite endurance test add `cycles 100` inside `test joint_roundtrip`.
+The default is one cycle. Counts from 1 through 100000 are accepted. The same
+simulators and initial reference positions persist across cycles. Each cycle
+flushes a JSON line. The first failure terminates the test. Check the final
+record and process exit status to distinguish completion from interruption.

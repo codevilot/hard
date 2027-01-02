@@ -1,0 +1,66 @@
+hard 0.0.1
+requires runtime 0.3.0
+
+device bench {
+    authority {
+        provider console
+        enclave /bench/authority
+        require occupancy
+        require onsite
+        timeout 150ms
+        on lost cancel
+    }
+    transport ros2 {
+        security {
+            mode enforce
+            keystore /etc/hard/keys
+            enclave /bench/session
+        }
+        subscribe sensor_msgs/JointState /arm/joint_states
+        fault_topic /error
+        supervisor /control/owner
+        action control_msgs/FollowJointTrajectory /arm/controller/follow_joint_trajectory 2
+        monitor dynamixel_interfaces/DynamixelState /arm/motors 1..2 9
+        optional_pair 10 11
+    }
+
+    joints axis 1..2
+    lifecycle supervised 150
+    startup_ms 2500
+    fault MOTOR_OVERHEATED {
+        source motor.dxl_hw_state
+        when bit 2
+        severity critical
+        on enter cancel
+        recovery manual
+    }
+    fault MOTOR_OVERLOADED {
+        source motor.dxl_hw_state
+        when bit 5
+        severity critical
+        on enter cancel
+        recovery manual
+    }
+    fault TORQUE_UNCONFIRMED {
+        source motor.torque_state
+        when false
+        inhibit motion
+    }
+    fault STALE_STATE {
+        source joint_states
+        timeout 150ms
+        inhibit motion
+    }
+    fault COMMUNICATION_LOST {
+        source motor.comm_state
+        when != 0
+        inhibit motion
+        recovery {
+            require fresh_feedback
+            require controller_ready
+            require operator_approval
+        }
+    }
+    motion axis2 -0.5 0.5 0.005 0.005
+    on fault cancel
+}

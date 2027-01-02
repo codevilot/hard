@@ -16,7 +16,11 @@ pub use control::Control;
 mod flow;
 mod lifecycle;
 pub mod review;
+mod roundtrip;
+mod security;
+pub use roundtrip::Roundtrip;
 mod server;
+pub use security::{Authority, Security};
 mod telemetry;
 pub use lifecycle::Lifecycle;
 use serde::{Deserialize, Serialize};
@@ -148,6 +152,12 @@ pub struct Device {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub security: Option<Security>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authority: Option<Authority>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roundtrip: Option<Roundtrip>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<Lifecycle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<Server>,
@@ -226,6 +236,11 @@ fn parse_core(text: &str) -> Result<Device, Diagnostic> {
     let mut startup_ms = None;
     let mut fault_topic = None;
     let mut supervisor = None;
+    let mut security = None;
+    let mut authority = None;
+    let mut roundtrip: Option<Roundtrip> = None;
+    let mut testing = false;
+    let mut policy: Option<(bool, security::Fields)> = None;
     let mut block = None;
     let mut has_transport = false;
     let mut server: Option<Server> = None;
@@ -371,6 +386,45 @@ fn parse_core(text: &str) -> Result<Device, Diagnostic> {
             } else {
                 control.as_mut().unwrap().add(&tokens).map_err(error)?;
             }
+            continue;
+        }
+        if testing {
+            if tokens == ["}"] {
+                testing = false;
+            } else {
+                roundtrip.as_mut().unwrap().add(&tokens).map_err(error)?;
+            }
+            continue;
+        }
+        if block.is_none() && policy.is_none() && tokens == ["test", "joint_roundtrip", "{"] {
+            if roundtrip.is_some() {
+                return Err(error("duplicate roundtrip test"));
+            }
+            roundtrip = Some(Roundtrip::default());
+            testing = true;
+            continue;
+        }
+        if let Some((is_security, mut fields)) = policy.take() {
+            if tokens == ["}"] {
+                if is_security {
+                    security = Some(fields.security().map_err(error)?);
+                } else {
+                    authority = Some(fields.authority().map_err(error)?);
+                }
+            } else {
+                fields.add(&tokens).map_err(error)?;
+                policy = Some((is_security, fields));
+            }
+            continue;
+        }
+        if tokens == ["security", "{"] || tokens == ["authority", "{"] {
+            let sec = tokens[0] == "security";
+            if (sec && (block != Some("ros2") || security.is_some()))
+                || (!sec && (block.is_some() || authority.is_some()))
+            {
+                return Err(error("duplicate or misplaced security/authority block"));
+            }
+            policy = Some((sec, security::Fields::default()));
             continue;
         }
         if block.is_none() && tokens == ["control", "ros2", "{"] {
@@ -927,7 +981,36 @@ fn parse_core(text: &str) -> Result<Device, Diagnostic> {
     } else if !controller_joints.is_empty() {
         return Err(eof("controller joints require supervised trajectory"));
     }
+    if authority.is_some()
+        && let Some(topic) = supervisor.as_deref()
+        && (matches!(topic, "/rosout" | "/parameter_events" | "/clock")
+            || bus.as_deref() == Some(topic)
+            || controller.as_ref().is_some_and(|(name, _)| {
+                topic == format!("{name}/controller_state")
+                    || topic.starts_with(&format!("{name}/follow_joint_trajectory/"))
+            }))
+    {
+        return Err(eof("console supervisor requires a dedicated grant topic"));
+    }
+    if let Some(a) = &authority
+        && (!security
+            .as_ref()
+            .is_some_and(|s| s.mode == "enforce" && s.enclave.as_ref() != Some(&a.enclave))
+            || stale_ms != Some(a.timeout_ms)
+            || supervisor.is_none()
+            || controller.is_none()
+            || !cancel
+            || server.is_some()
+            || control.is_some())
+    {
+        return Err(eof(
+            "console authority requires an isolated supervised session, distinct enforced enclaves, matching timeout and fault cancellation",
+        ));
+    }
     let result = Device {
+        roundtrip,
+        security,
+        authority,
         interface: None,
         controller_joints,
         faults,
@@ -959,6 +1042,9 @@ fn parse_core(text: &str) -> Result<Device, Diagnostic> {
         source: source.ok_or_else(|| eof("missing source"))?,
         joints,
     };
+    if let Some(t) = &result.roundtrip {
+        t.validate(&result).map_err(eof)?;
+    }
     if let Some(server) = &result.server {
         server.validate(&result).map_err(eof)?;
     }

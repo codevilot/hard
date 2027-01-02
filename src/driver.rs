@@ -11,7 +11,9 @@ pub fn request(device: &Device, operation: &str) -> Result<(), String> {
     if !matches!(operation, "start" | "stop") {
         return Err("expected driver start or stop".into());
     }
-    let status = Command::new("/usr/bin/python3")
+    let mut cmd = Command::new("/usr/bin/python3");
+    crate::dds::configure(&mut cmd, device, false)?;
+    let status = cmd
         .args(["-c", include_str!("driver.py"), endpoint, operation])
         .status()
         .map_err(|e| e.to_string())?;

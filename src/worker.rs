@@ -9,8 +9,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn run(args: &[OsString], expected: &[String], name: &str) -> Result<(), String> {
-    let mut child = Command::new(env::current_exe().map_err(|e| e.to_string())?)
+pub fn run(
+    args: &[OsString],
+    device: &hard::Device,
+    expected: &[String],
+    name: &str,
+) -> Result<(), String> {
+    let mut cmd = Command::new(env::current_exe().map_err(|e| e.to_string())?);
+    crate::dds::configure(&mut cmd, device, false)?;
+    let mut child = cmd
         .arg("__worker")
         .args(args)
         .stdin(Stdio::null())

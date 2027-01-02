@@ -1,0 +1,15 @@
+hard 0.0.1
+
+profile default {
+    device bench {
+        observe stdin
+        ...["parts/joints.inc"]
+    }
+}
+
+profile playback {
+    device replay {
+        observe stdin
+        ...["parts/joints.inc"]
+    }
+}

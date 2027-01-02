@@ -38,6 +38,6 @@ pub fn diff(before: &Device, after: &Device) -> Value {
 pub fn capabilities(d: &Device) -> Value {
     json!({"device":d.name(),"interface":d.interface,"runtime_readiness":"unknown","physical_verification":"unverified",
         "observe":{"joints":d.joints(),"channels":d.channels,"source":d.source()},
-        "action_targets":targets(d),"control":d.control,"server":d.server,
+        "roundtrip":d.roundtrip,"security":d.security,"authority":d.authority,"action_targets":targets(d),"control":d.control,"server":d.server,
         "faults":d.faults,"session":d.lifecycle,"motion":d.motion(),"trajectory":d.trajectory(),"controller_joints":d.controller_joints})
 }

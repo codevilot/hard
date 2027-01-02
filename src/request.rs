@@ -67,6 +67,7 @@ pub fn run(device: &Device, args: &[OsString]) -> Result<(), String> {
         return Ok(());
     }
     let mut cmd = Command::new("/usr/bin/python3");
+    crate::dds::configure(&mut cmd, device, false)?;
     cmd.arg("-c")
         .arg(include_str!("request.py"))
         .arg(json!(device).to_string())

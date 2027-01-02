@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- Select named profiles and expand shared local declarations into a standalone definition.
+- Test sequential joint round trips against isolated simulated controllers with URDF limits and per-joint feedback reports.
+- Declare ROS 2 security modes, keystore paths and distinct session and issuer enclaves.
+- Export an offline SROS2 policy for a supervised session and its console issuer.
+- Require fresh, single-session console authorization and explicit DDS cleanup on disconnect.
+- Keep the 0.0.1 document header and existing definitions compatible.
+
 ## 0.2.6
 
 - Simulate bounded multi-axis, multi-point FollowJointTrajectory goals with feedback, cancellation and concurrent-goal rejection.

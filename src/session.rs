@@ -56,7 +56,9 @@ fn lines(
 }
 
 pub fn run(device: &Device, args: &[OsString]) -> Result<(), String> {
-    let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+    let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    crate::dds::configure(&mut cmd, device, false)?;
+    let mut child = cmd
         .arg("__session")
         .args(&args[1..])
         .stdout(Stdio::piped())
@@ -171,6 +173,15 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
             crate::ros::configure(&lib, device, topic)?
         }
     }
+    let shutdown = if matches!(device.source(), Source::Ros { .. }) {
+        // SAFETY: the built-in transport owns all session resources on this thread.
+        Some(
+            unsafe { lib.get::<unsafe extern "C" fn() -> i32>(b"hard_ros_shutdown_v1") }
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
     let hooks = crate::guard::Hooks::load(&lib, device)?;
     if power && hooks.is_none() {
         return Err("power requires a complete native hook set".into());
@@ -283,7 +294,13 @@ pub fn backend(device: &Device, path: &Path, execute: bool, power: bool) -> Resu
                     locked = true;
                     outcome = Some("STOP_UNCONFIRMED");
                 }
-                if linked && !invoke("disconnect") {
+                let disconnected = !linked || invoke("disconnect");
+                // SAFETY: no more polls or commands follow a disconnect.
+                if shutdown
+                    .as_ref()
+                    .is_some_and(|close| unsafe { close() != 0 })
+                    || !disconnected
+                {
                     locked = true;
                     failure = Some(("DISCONNECT_UNCONFIRMED", -1));
                 }
